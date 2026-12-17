@@ -19,8 +19,8 @@ class FloatingControlPanelView(
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
-    private var isTracking = true
-    private var isAutoSwingEnabled = true
+    private var isTracking = false
+    private var isAutoSwingEnabled = false
     private val statusDot: TextView
     private val infoText: TextView
 
@@ -63,8 +63,8 @@ class FloatingControlPanelView(
             setPadding(0, 14, 0, 14)
         }
         statusDot = TextView(context).apply {
-            text = "● TRACKING"
-            setTextColor(Color.rgb(0, 230, 118))
+            text = "● PAUSED"
+            setTextColor(Color.rgb(255, 171, 0))
             textSize = 12f
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -143,10 +143,10 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         val autoSwingSwitch = Switch(context).apply {
-            text = "Auto-Swing (Strike Only)"
+            text = "자동 터치 (기본 꺼짐)"
             setTextColor(Color.WHITE)
             textSize = 12f
-            isChecked = true
+            isChecked = false
             setPadding(0, 10, 0, 6)
             setOnCheckedChangeListener { _, checked ->
                 isAutoSwingEnabled = checked
