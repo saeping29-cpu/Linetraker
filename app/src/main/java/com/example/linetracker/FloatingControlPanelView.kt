@@ -1,0 +1,203 @@
+package com.example.linetracker
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.*
+
+class FloatingControlPanelView(
+    context: Context,
+    private val windowManager: WindowManager,
+    private val layoutParams: WindowManager.LayoutParams,
+    private val onToggleTracking: (Boolean) -> Unit,
+    private val onSwingYChanged: (Float) -> Unit,
+    private val onLatencyChanged: (Long) -> Unit,
+    private val onAutoSwingToggled: (Boolean) -> Unit,
+    private val onCloseRequested: () -> Unit
+) : LinearLayout(context) {
+
+    private var isTracking = true
+    private var isAutoSwingEnabled = true
+    private val statusDot: TextView
+    private val infoText: TextView
+
+    init {
+        orientation = VERTICAL
+        setPadding(28, 22, 28, 22)
+        background = GradientDrawable().apply {
+            setColor(Color.argb(220, 24, 28, 34))
+            cornerRadius = 24f
+            setStroke(2, Color.argb(120, 100, 115, 135))
+        }
+
+        // 헤더 (드래그 이동 지원 + 닫기 버튼)
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(context).apply {
+            text = "Ball Tracker v1.0"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            paint.isFakeBoldText = true
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = TextView(context).apply {
+            text = "✕"
+            setTextColor(Color.LTGRAY)
+            textSize = 15f
+            setPadding(16, 4, 4, 4)
+            setOnClickListener { onCloseRequested() }
+        }
+        header.addView(title)
+        header.addView(closeBtn)
+        addView(header)
+
+        // 상태 표시 및 시작/정지 버튼 줄
+        val controlRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 14, 0, 14)
+        }
+        statusDot = TextView(context).apply {
+            text = "● TRACKING"
+            setTextColor(Color.rgb(0, 230, 118))
+            textSize = 12f
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val startBtn = Button(context).apply {
+            text = "START"
+            textSize = 11f
+            setBackgroundColor(Color.rgb(46, 125, 50))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                isTracking = true
+                statusDot.text = "● TRACKING"
+                statusDot.setTextColor(Color.rgb(0, 230, 118))
+                onToggleTracking(true)
+            }
+        }
+        val stopBtn = Button(context).apply {
+            text = "STOP"
+            textSize = 11f
+            setBackgroundColor(Color.rgb(66, 66, 66))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                isTracking = false
+                statusDot.text = "● PAUSED"
+                statusDot.setTextColor(Color.rgb(255, 171, 0))
+                onToggleTracking(false)
+            }
+        }
+        controlRow.addView(statusDot)
+        controlRow.addView(startBtn)
+        controlRow.addView(stopBtn)
+        addView(controlRow)
+
+        // Swing Y-Threshold 슬라이더 (50% ~ 70%)
+        val swingLabel = TextView(context).apply {
+            text = "Swing Y-Threshold: 60%"
+            setTextColor(Color.LTGRAY)
+            textSize = 12f
+        }
+        val swingSeek = SeekBar(context).apply {
+            max = 20
+            progress = 10 // 50 + 10 = 60%
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val pct = 50 + p
+                    swingLabel.text = "Swing Y-Threshold: $pct%"
+                    onSwingYChanged(pct / 100f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        addView(swingLabel)
+        addView(swingSeek)
+
+        // Delay (Latency) 슬라이더 (0ms ~ 150ms)
+        val delayLabel = TextView(context).apply {
+            text = "Delay (Latency): 70ms"
+            setTextColor(Color.LTGRAY)
+            textSize = 12f
+            setPadding(0, 10, 0, 0)
+        }
+        val delaySeek = SeekBar(context).apply {
+            max = 150
+            progress = 70
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    delayLabel.text = "Delay (Latency): ${p}ms"
+                    onLatencyChanged(p.toLong())
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        addView(delayLabel)
+        addView(delaySeek)
+
+        // 자동 스윙 토글
+        val autoSwingSwitch = Switch(context).apply {
+            text = "Auto-Swing (Strike Only)"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isChecked = true
+            setPadding(0, 10, 0, 6)
+            setOnCheckedChangeListener { _, checked ->
+                isAutoSwingEnabled = checked
+                onAutoSwingToggled(checked)
+            }
+        }
+        addView(autoSwingSwitch)
+
+        // 실시간 좌표/판정 로그
+        infoText = TextView(context).apply {
+            text = "Ball: 대기 중\nTrajectory: -"
+            setTextColor(Color.rgb(176, 190, 197))
+            textSize = 11f
+            setPadding(0, 8, 0, 0)
+        }
+        addView(infoText)
+
+        // 드래그로 패널 위치 이동
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+
+        header.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = layoutParams.x
+                    initialY = layoutParams.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    layoutParams.x = initialX + (event.rawX - initialTouchX).toInt()
+                    layoutParams.y = initialY + (event.rawY - initialTouchY).toInt()
+                    windowManager.updateViewLayout(this, layoutParams)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    fun updateTelemetry(result: BallDetectionResult?) {
+        post {
+            if (result == null) {
+                infoText.text = "Ball: 탐색 중...\nTrajectory: -"
+            } else {
+                val verdict = if (result.isStrikePredicted) "STRIKE (IN-ZONE)" else "BALL (OUT)"
+                infoText.text = "Ball: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\nTrajectory: $verdict"
+            }
+        }
+    }
+}
