@@ -33,8 +33,8 @@ class CaptureAndTrackService : Service() {
     private var screenWidth = 0
     private var screenHeight = 0
     private var screenDensity = 0
-    @Volatile private var isTrackingActive = true
-    @Volatile private var isAutoSwingEnabled = true
+    @Volatile private var isTrackingActive = false
+    @Volatile private var isAutoSwingEnabled = false
 
     override fun onCreate() {
         super.onCreate()
@@ -96,11 +96,12 @@ class CaptureAndTrackService : Service() {
             (screenWidth * 0.28f).toInt().coerceAtLeast(480),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.69f).toInt()
+            x = (screenWidth * 0.69f).toInt().coerceAtMost((screenWidth - (screenWidth * 0.28f).toInt().coerceAtLeast(480)).coerceAtLeast(0))
             y = 40
         }
 
