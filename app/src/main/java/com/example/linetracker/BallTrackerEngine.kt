@@ -172,14 +172,14 @@ class BallTrackerEngine(
             }
         }
 
-        val marginX = current.radius * 1.2f
+        val marginX = current.r * 1.2f
         val isStrike = (predX in (szLeft - marginX)..(szRight + marginX)) &&
-                       (current.y <= szBottom + current.radius * 2f)
+                       (current.y <= szBottom + current.r * 2f)
 
         return BallDetectionResult(
             x = current.x,
             y = current.y,
-            radius = current.radius,
+            radius = current.r,
             isStrikePredicted = isStrike,
             predictedImpactX = predX,
             predictedImpactY = predY,
