@@ -22,6 +22,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
     var latencyOffsetMs = 70L
+    var sceneChanging = false
+        private set
+    private var sceneUntil = 0L
     private var previous: Mat? = null
     private data class PointSample(val t: Long, val x: Float, val y: Float, val r: Float, val shape: Double)
     private val track = ArrayDeque<PointSample>()
@@ -63,8 +66,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
             if (changed > 0.48 || Core.mean(diff).`val`[0] > 32.0) {
                 track.clear()
+                sceneUntil = timestampMs + 300
+                sceneChanging = true
                 return null
             }
+            sceneChanging = timestampMs < sceneUntil
+            if (sceneChanging) return null
 
             // Expand motion support to retain a small moving object's full outline.
             Imgproc.dilate(motion, motion, kernel)
@@ -144,6 +151,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     fun reset() {
         track.clear()
+        sceneChanging = false
+        sceneUntil = 0
         previous?.release()
         previous = null
     }
