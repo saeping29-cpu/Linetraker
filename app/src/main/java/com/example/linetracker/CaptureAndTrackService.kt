@@ -10,11 +10,20 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
+import android.provider.Settings
+import android.view.Gravity
+import android.view.WindowManager
+import android.graphics.Bitmap
+import android.graphics.RectF
+import org.opencv.android.Utils
+import org.opencv.core.Rect
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 import org.opencv.android.OpenCVLoader
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 
-/** Captures frames without creating any application overlay windows. */
+/** Captures frames and optionally displays a small, read-only preview. */
 class CaptureAndTrackService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -28,6 +37,9 @@ class CaptureAndTrackService : Service() {
     @Volatile private var autoTap = false
     @Volatile private var running = false
     private var lastNotice = 0L
+    private var lastPreview = 0L
+    @Volatile private var preview: TrackerPreviewView? = null
+    private var windowManager: WindowManager? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +81,7 @@ class CaptureAndTrackService : Service() {
                 "BallCapture", width, height, resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, worker
             )
+            showPreview()
             running = true
             reader?.setOnImageAvailableListener({ source ->
                 if (!running) return@setOnImageAvailableListener
@@ -79,7 +92,13 @@ class CaptureAndTrackService : Service() {
                         val paddedWidth = plane.rowStride / plane.pixelStride
                         val frame = Mat(height, paddedWidth, CvType.CV_8UC4, plane.buffer)
                         val detection = try {
-                            engine.processFrame(frame, SystemClock.elapsedRealtime())
+                            val detection = engine.processFrame(frame, SystemClock.elapsedRealtime())
+                            val now = SystemClock.elapsedRealtime()
+                            if (preview != null && now - lastPreview >= 200) {
+                                lastPreview = now
+                                updatePreview(frame, detection)
+                            }
+                            detection
                         } finally { frame.release() }
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastNotice >= 2000) {
@@ -101,6 +120,55 @@ class CaptureAndTrackService : Service() {
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun showPreview() {
+        if (!Settings.canDrawOverlays(this)) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        val view = TrackerPreviewView(this)
+        val params = WindowManager.LayoutParams(
+            (160 * density).toInt(), (180 * density).toInt(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (8 * density).toInt()
+            y = (32 * density).toInt()
+            alpha = 0.7f
+        }
+        try {
+            wm.addView(view, params)
+            windowManager = wm
+            preview = view
+        } catch (e: RuntimeException) {
+            android.util.Log.w("BallTracker", "Preview unavailable", e)
+        }
+    }
+
+    private fun updatePreview(frame: Mat, detection: BallDetectionResult?) {
+        val ratio = engine.roiRatio
+        val left = (width * ratio.left).toInt().coerceIn(0, width - 1)
+        val top = (height * ratio.top).toInt().coerceIn(0, height - 1)
+        val rw = (width * ratio.width()).toInt().coerceIn(1, width - left)
+        val rh = (height * ratio.height()).toInt().coerceIn(1, height - top)
+        val crop = Mat(frame, Rect(left, top, rw, rh))
+        val small = Mat()
+        try {
+            val scale = minOf(200.0 / rw, 210.0 / rh)
+            val size = Size(maxOf(1.0, rw * scale), maxOf(1.0, rh * scale))
+            Imgproc.resize(crop, small, size, 0.0, 0.0, Imgproc.INTER_AREA)
+            val bitmap = Bitmap.createBitmap(small.cols(), small.rows(), Bitmap.Config.ARGB_8888)
+            Utils.matToBitmap(small, bitmap)
+            val bounds = RectF(left.toFloat(), top.toFloat(), (left + rw).toFloat(), (top + rh).toFloat())
+            main.post { if (running) preview?.update(bitmap, bounds, detection) }
+        } finally {
+            crop.release()
+            small.release()
+        }
     }
 
     private fun buildNotice(detection: BallDetectionResult?): Notification {
@@ -135,6 +203,9 @@ class CaptureAndTrackService : Service() {
     override fun onDestroy() {
         running = false
         autoTap = false
+        preview?.let { view -> try { windowManager?.removeView(view) } catch (_: RuntimeException) { } }
+        preview = null
+        windowManager = null
         reader?.setOnImageAvailableListener(null, null)
         display?.release()
         projection?.stop()
