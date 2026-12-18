@@ -116,7 +116,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             } else {
                 candidates.filter {
                     hypot((it.x - predictedX).toDouble(), (it.y - predictedY).toDouble()) <= gate &&
-                        it.y >= anchor.y - 12 * scale
+                        it.y >= anchor.y - 12 * scale &&
+                        it.r >= anchor.r * 0.55f && it.r <= anchor.r * 2.5f
                 }.minByOrNull {
                     hypot((it.x - predictedX).toDouble(), (it.y - predictedY).toDouble()) - 4 * it.shape
                 }
@@ -140,8 +141,24 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             }
             track.addLast(chosen)
             while (track.size > 6) track.removeFirst()
-            // Require multiple observations before displaying a ball or issuing a swing.
+            // Require coherent movement across three observations.
             if (track.size < 3) return null
+            val a = track.elementAt(track.size - 3)
+            val b = track.elementAt(track.size - 2)
+            val ux = (b.x - a.x).toDouble()
+            val uy = (b.y - a.y).toDouble()
+            val vxStep = (chosen.x - b.x).toDouble()
+            val vyStep = (chosen.y - b.y).toDouble()
+            val uLength = hypot(ux, uy)
+            val vLength = hypot(vxStep, vyStep)
+            val displacement = hypot((chosen.x - a.x).toDouble(), (chosen.y - a.y).toDouble())
+            val agreement = (ux * vxStep + uy * vyStep) / (uLength * vLength).coerceAtLeast(0.001)
+            if (uLength < scale || vLength < scale || displacement < maxOf(4 * scale, chosen.r * 0.7) ||
+                agreement < 0.55 || chosen.y <= a.y) {
+                track.clear()
+                track.addLast(chosen)
+                return null
+            }
             val first = track.first
             val elapsed = (chosen.t - first.t).coerceAtLeast(1).toFloat()
             val vx = (chosen.x - first.x) / elapsed
