@@ -222,9 +222,10 @@ class CaptureAndTrackService : Service() {
 
     private fun toggleRecording() {
         if (recorder != null) { finishRecording(); return }
-        val scale = minOf(1.0, 720.0 / screenWidth)
-        recordWidth = ((screenWidth * scale).toInt() / 2 * 2).coerceAtLeast(2)
-        recordHeight = ((screenHeight * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        val region = recordingRegion()
+        val scale = minOf(1.0, 720.0 / region.width)
+        recordWidth = ((region.width * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        recordHeight = ((region.height * scale).toInt() / 2 * 2).coerceAtLeast(2)
         val file = File(cacheDir, "LineTracker_${System.currentTimeMillis()}.mp4")
         recordingFile = file
         recorder = ScreenRecorder(file, recordWidth, recordHeight)
@@ -232,12 +233,21 @@ class CaptureAndTrackService : Service() {
         controlPanelView.updateRecording(true)
     }
 
+    private fun recordingRegion(): Rect {
+        val ratio = trackerEngine.roiRatio
+        val left = (screenWidth * ratio.left).toInt().coerceIn(0, screenWidth - 1)
+        val top = (screenHeight * ratio.top).toInt().coerceIn(0, screenHeight - 1)
+        val width = (screenWidth * ratio.width()).toInt().coerceIn(1, screenWidth - left)
+        val height = (screenHeight * ratio.height()).toInt().coerceIn(1, screenHeight - top)
+        return Rect(left, top, width, height)
+    }
+
     private fun recordFrame(frame: Mat) {
         val active = recorder ?: return
         val now = SystemClock.elapsedRealtimeNanos()
         if (now < nextFrameNs) return
         nextFrameNs = if (nextFrameNs == 0L || now - nextFrameNs > 50_000_000L) now + 25_000_000L else nextFrameNs + 25_000_000L
-        val crop = Mat(frame, Rect(0, 0, screenWidth, screenHeight))
+        val crop = Mat(frame, recordingRegion())
         val resized = Mat()
         val yuv = Mat()
         try {
