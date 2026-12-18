@@ -23,6 +23,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
                 put("predicted", result?.isPredicted ?: false)
+                put("tentative", result?.isTentative ?: false)
             }
             out.write(row.toString())
             out.newLine()
