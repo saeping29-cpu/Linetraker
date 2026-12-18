@@ -44,6 +44,8 @@ class CaptureAndTrackService : Service() {
     private var screenDensity = 0
     private var recorder: ScreenRecorder? = null
     private var recordingFile: File? = null
+    private var diagnostics: TrackingDiagnostics? = null
+    private var diagnosticFile: File? = null
     private var recordWidth = 0
     private var recordHeight = 0
     private var nextFrameNs = 0L
@@ -170,6 +172,7 @@ class CaptureAndTrackService : Service() {
                         .putFloat("left", copy.left).putFloat("top", copy.top)
                         .putFloat("right", copy.right).putFloat("bottom", copy.bottom).apply()
                     visionHandler.post {
+                        if (recorder != null) finishRecording()
                         trackerEngine.roiRatio = copy
                         trackerEngine.reset()
                     }
@@ -212,8 +215,9 @@ class CaptureAndTrackService : Service() {
 
                 val now = SystemClock.elapsedRealtime()
                 val result = try {
-                    recordFrame(rgbaMat)
-                    trackerEngine.processFrame(rgbaMat, now)
+                    val detection = trackerEngine.processFrame(rgbaMat, now)
+                    recordFrame(rgbaMat, detection)
+                    detection
                 } finally { rgbaMat.release() }
                 frameCount++
                 if (fpsStart == 0L) fpsStart = now
@@ -251,6 +255,14 @@ class CaptureAndTrackService : Service() {
         val file = File(cacheDir, "LineTracker_${System.currentTimeMillis()}.mp4")
         recordingFile = file
         recorder = ScreenRecorder(file, recordWidth, recordHeight)
+        val logFile = File(cacheDir, file.nameWithoutExtension + ".jsonl")
+        diagnosticFile = logFile
+        diagnostics = try {
+            TrackingDiagnostics(logFile, android.graphics.Rect(region.x, region.y, region.x + region.width, region.y + region.height))
+        } catch (e: Exception) {
+            android.util.Log.w("BallTracker", "진단 파일 생성 실패", e)
+            null
+        }
         nextFrameNs = 0L
         controlPanelView.updateRecording(true)
     }
@@ -264,7 +276,7 @@ class CaptureAndTrackService : Service() {
         return Rect(left, top, width, height)
     }
 
-    private fun recordFrame(frame: Mat) {
+    private fun recordFrame(frame: Mat, detection: BallDetectionResult?) {
         val active = recorder ?: return
         val now = SystemClock.elapsedRealtimeNanos()
         if (now < nextFrameNs) return
@@ -278,12 +290,17 @@ class CaptureAndTrackService : Service() {
             val bytes = ByteArray(recordWidth * recordHeight * 3 / 2)
             yuv.get(0, 0, bytes)
             active.offer(bytes, now)
+            diagnostics?.write(now, detection, trackerEngine.candidateCount, trackerEngine.sceneChanging)
         } finally { crop.release(); resized.release(); yuv.release() }
     }
 
     private fun finishRecording() {
         val active = recorder ?: return
         val file = recordingFile
+        val logFile = diagnosticFile
+        diagnostics?.close()
+        diagnostics = null
+        diagnosticFile = null
         recorder = null
         recordingFile = null
         if (::controlPanelView.isInitialized) controlPanelView.updateRecording(false)
@@ -311,6 +328,12 @@ class CaptureAndTrackService : Service() {
                         file.copyTo(File(dir, file.name), overwrite = true)
                     }
                     file.delete()
+                    if (logFile != null && logFile.exists()) {
+                        try { saveDiagnostics(logFile) } catch (e: Exception) {
+                            android.util.Log.w("BallTracker", "진단 파일 저장 실패", e)
+                            Handler(Looper.getMainLooper()).post { Toast.makeText(this, "진단 파일 저장 실패", Toast.LENGTH_LONG).show() }
+                        }
+                    }
                     Handler(Looper.getMainLooper()).post { Toast.makeText(this, "녹화 영상 저장 완료", Toast.LENGTH_LONG).show() }
                 } catch (e: Exception) {
                     android.util.Log.e("BallTracker", "영상 저장 실패", e)
@@ -320,6 +343,28 @@ class CaptureAndTrackService : Service() {
                 Handler(Looper.getMainLooper()).post { Toast.makeText(this, "녹화 실패", Toast.LENGTH_LONG).show() }
             }
         }.start()
+    }
+
+    private fun saveDiagnostics(file: File) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/x-ndjson")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/LineTracker")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("진단 저장 위치 생성 실패")
+            try {
+                contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+                contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) { contentResolver.delete(uri, null, null); throw e }
+        } else {
+            val dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: filesDir
+            dir.mkdirs()
+            file.copyTo(File(dir, file.name), overwrite = true)
+        }
+        file.delete()
     }
 
     private fun startForegroundNotification() {
