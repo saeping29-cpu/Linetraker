@@ -105,11 +105,11 @@ class CaptureAndTrackService : Service() {
             windowManager = windowManager,
             layoutParams = panelParams,
             onToggleTracking = { active ->
+                isTrackingActive = false
+                visionHandler.post { trackerEngine.reset() }
+                hudView.updateDetection(null)
+                hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
                 isTrackingActive = active
-                if (!active) {
-                    isAutoSwingEnabled = false
-                    stopSelf()
-                }
             },
             onSwingYChanged = { ratio ->
                 visionHandler.post { trackerEngine.swingTriggerYRatio = ratio }
