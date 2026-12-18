@@ -22,6 +22,8 @@ import android.content.ContentValues
 import android.provider.MediaStore
 import android.widget.Toast
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class CaptureAndTrackService : Service() {
 
@@ -48,6 +50,17 @@ class CaptureAndTrackService : Service() {
     private var fpsStart = 0L
     private var frameCount = 0
     private var lastUi = 0L
+    private val pendingHud = AtomicBoolean(false)
+    private val latestHud = AtomicReference<Pair<BallDetectionResult?, Boolean>?>(null)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val renderHud = Runnable {
+        val latest = latestHud.getAndSet(null)
+        pendingHud.set(false)
+        if (isTrackingActive && latest != null) {
+            hudView.showRoiGuide = !latest.second
+            hudView.updateDetection(latest.first)
+        }
+    }
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
 
@@ -187,13 +200,8 @@ class CaptureAndTrackService : Service() {
                     frameCount = 0
                     fpsStart = now
                 }
-                val changing = trackerEngine.sceneChanging
-                hudView.post {
-                    if (isTrackingActive) {
-                        hudView.showRoiGuide = !changing
-                        hudView.updateDetection(result)
-                    }
-                }
+                latestHud.set(result to trackerEngine.sceneChanging)
+                if (pendingHud.compareAndSet(false, true)) mainHandler.post(renderHud)
                 if (now - lastUi >= 100) {
                     lastUi = now
                     controlPanelView.updateTelemetry(result)
@@ -214,7 +222,7 @@ class CaptureAndTrackService : Service() {
 
     private fun toggleRecording() {
         if (recorder != null) { finishRecording(); return }
-        val scale = minOf(1.0, 960.0 / screenWidth)
+        val scale = minOf(1.0, 720.0 / screenWidth)
         recordWidth = ((screenWidth * scale).toInt() / 2 * 2).coerceAtLeast(2)
         recordHeight = ((screenHeight * scale).toInt() / 2 * 2).coerceAtLeast(2)
         val file = File(cacheDir, "LineTracker_${System.currentTimeMillis()}.mp4")
@@ -233,7 +241,7 @@ class CaptureAndTrackService : Service() {
         val resized = Mat()
         val yuv = Mat()
         try {
-            Imgproc.resize(crop, resized, Size(recordWidth.toDouble(), recordHeight.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            Imgproc.resize(crop, resized, Size(recordWidth.toDouble(), recordHeight.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
             Imgproc.cvtColor(resized, yuv, Imgproc.COLOR_RGBA2YUV_I420)
             val bytes = ByteArray(recordWidth * recordHeight * 3 / 2)
             yuv.get(0, 0, bytes)
