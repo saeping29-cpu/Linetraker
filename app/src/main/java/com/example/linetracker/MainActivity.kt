@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.net.Uri
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
@@ -27,7 +28,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra("DATA", result.data)
             }
             startForegroundService(serviceIntent)
-            Toast.makeText(this, "화면 위 창 없이 추적을 시작합니다.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "공 판독 미리보기를 시작합니다.", Toast.LENGTH_SHORT).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "화면 캡처 권한이 거부되었습니다.", Toast.LENGTH_SHORT).show()
@@ -46,6 +47,13 @@ class MainActivity : AppCompatActivity() {
         statusText = TextView(this).apply {
             textSize = 16f
             setPadding(0, 0, 0, 32)
+        }
+
+        val btnOverlay = Button(this).apply {
+            text = "미리보기 창 표시 권한 설정"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
         }
 
         val btnAccessibility = Button(this).apply {
@@ -71,6 +79,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "추적 서비스를 종료했습니다.", Toast.LENGTH_SHORT).show()
             }
         }
+        layout.addView(btnOverlay)
         layout.addView(btnStop)
         layout.addView(btnAccessibility)
         layout.addView(btnStart)
@@ -80,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val accOk = if (AutoSwingAccessibilityService.instance != null) "활성화됨" else "비활성화"
-        statusText.text = "화면 위 창 없이 실행 | 접근성: $accOk"
+        val previewOk = if (Settings.canDrawOverlays(this)) "허용됨" else "권한 필요"
+        statusText.text = "미리보기: $previewOk | 접근성: $accOk"
     }
 }
