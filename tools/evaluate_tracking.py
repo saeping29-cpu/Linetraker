@@ -56,7 +56,13 @@ def annotate(args):
             cv2.putText(view, f"Frame {n} / {len(times)-1}  {times[n]:.1f} ms",
                         (5, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (0,255,255), 1)
             cv2.imshow("annotation", view)
-            key = cv2.waitKey(0) & 255
+            shown = n
+            while True:
+                key = cv2.waitKey(30) & 255
+                if key != 255 or n != shown:
+                    break
+            if n != shown:
+                continue
             if key == ord("q") or key == 27:
                 break
             if key == ord("b"):
