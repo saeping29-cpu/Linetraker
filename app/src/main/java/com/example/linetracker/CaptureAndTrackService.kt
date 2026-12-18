@@ -10,215 +10,150 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
-import android.view.Gravity
-import android.view.WindowManager
 import org.opencv.android.OpenCVLoader
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 
+/** Captures frames without creating any application overlay windows. */
 class CaptureAndTrackService : Service() {
-
-    private var mediaProjection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
-
-    private lateinit var windowManager: WindowManager
-    private lateinit var hudView: BallOverlayHudView
-    private lateinit var controlPanelView: FloatingControlPanelView
-    private lateinit var trackerEngine: BallTrackerEngine
-
-    private lateinit var visionThread: HandlerThread
-    private lateinit var visionHandler: Handler
-
-    private var screenWidth = 0
-    private var screenHeight = 0
-    private var screenDensity = 0
-    @Volatile private var isTrackingActive = false
-    @Volatile private var isAutoSwingEnabled = false
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private lateinit var engine: BallTrackerEngine
+    private lateinit var thread: HandlerThread
+    private lateinit var worker: Handler
+    private val main = Handler(Looper.getMainLooper())
+    private var width = 0
+    private var height = 0
+    @Volatile private var autoTap = false
+    @Volatile private var running = false
+    private var lastNotice = 0L
 
     override fun onCreate() {
         super.onCreate()
-        OpenCVLoader.initLocal()
-
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val metrics = resources.displayMetrics
-        screenWidth = metrics.widthPixels
-        screenHeight = metrics.heightPixels
-        screenDensity = metrics.densityDpi
-
-        trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
-
-        visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        visionHandler = Handler(visionThread.looper)
-
-        setupOverlayHud()
-        setupFloatingControlPanel()
+        width = metrics.widthPixels
+        height = metrics.heightPixels
+        thread = HandlerThread("BallVisionThread").apply { start() }
+        worker = Handler(thread.looper)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundNotification()
-
-        val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
-        val data = intent.getParcelableExtra<Intent>("DATA") ?: return START_NOT_STICKY
-
-        val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        if (mediaProjection != null) return START_NOT_STICKY
-        mediaProjection = mpManager.getMediaProjection(resultCode, data)
-        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() }
-        }, Handler(Looper.getMainLooper()))
-        if (mediaProjection == null) {
+        when (intent?.action) {
+            ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_TOGGLE -> {
+                autoTap = !autoTap
+                if (!running) { stopSelf(); return START_NOT_STICKY }
+                notifyStatus(null)
+                return START_NOT_STICKY
+            }
+        }
+        if (projection != null) return START_NOT_STICKY
+        val data = intent?.getParcelableExtra<Intent>("DATA")
+        val result = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED)
+        if (data == null || result != Activity.RESULT_OK) {
             stopSelf()
             return START_NOT_STICKY
         }
-        startScreenCapture()
+        try {
+            startForeground(NOTICE_ID, buildNotice(null))
+            check(OpenCVLoader.initLocal()) { "OpenCV initialization failed" }
+            engine = BallTrackerEngine(width, height)
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            projection = manager.getMediaProjection(result, data)
+            checkNotNull(projection).registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() { stopSelf() }
+            }, main)
+            reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+            display = projection?.createVirtualDisplay(
+                "BallCapture", width, height, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader?.surface, null, worker
+            )
+            running = true
+            reader?.setOnImageAvailableListener({ source ->
+                if (!running) return@setOnImageAvailableListener
+                val image = try { source.acquireLatestImage() } catch (_: IllegalStateException) { null }
+                if (image != null) {
+                    try {
+                        val plane = image.planes[0]
+                        val paddedWidth = plane.rowStride / plane.pixelStride
+                        val frame = Mat(height, paddedWidth, CvType.CV_8UC4, plane.buffer)
+                        val detection = try {
+                            engine.processFrame(frame, SystemClock.elapsedRealtime())
+                        } finally { frame.release() }
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastNotice >= 2000) {
+                            lastNotice = now
+                            main.post { if (running) notifyStatus(detection) }
+                        }
+                        if (autoTap && detection?.shouldTriggerSwing == true && detection.isStrikePredicted) {
+                            main.post {
+                                if (running && autoTap) AutoSwingAccessibilityService.instance?.performSwingTap(width * .80f, height * .75f)
+                            }
+                        }
+                    } catch (e: RuntimeException) {
+                        android.util.Log.e("BallTracker", "Frame processing failed", e)
+                    } finally { image.close() }
+                }
+            }, worker)
+        } catch (e: Exception) {
+            android.util.Log.e("BallTracker", "Capture startup failed", e)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
-    private fun setupOverlayHud() {
-        hudView = BallOverlayHudView(this)
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-        windowManager.addView(hudView, params)
-    }
-
-    private fun setupFloatingControlPanel() {
-        val panelParams = WindowManager.LayoutParams(
-            (screenWidth * 0.28f).toInt().coerceAtLeast(480),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth * 0.69f).toInt().coerceAtMost((screenWidth - (screenWidth * 0.28f).toInt().coerceAtLeast(480)).coerceAtLeast(0))
-            y = 40
-        }
-
-        controlPanelView = FloatingControlPanelView(
-            context = this,
-            windowManager = windowManager,
-            layoutParams = panelParams,
-            onToggleTracking = { active ->
-                isTrackingActive = active
-                if (!active) {
-                    visionHandler.post { trackerEngine.reset() }
-                    hudView.updateDetection(null)
-                }
-            },
-            onSwingYChanged = { ratio ->
-                visionHandler.post { trackerEngine.swingTriggerYRatio = ratio }
-                hudView.swingTriggerYRatio = ratio
-                hudView.postInvalidate()
-            },
-            onLatencyChanged = { ms ->
-                visionHandler.post { trackerEngine.latencyOffsetMs = ms }
-            },
-            onAutoSwingToggled = { enabled ->
-                isAutoSwingEnabled = enabled
-            },
-            onCloseRequested = {
-                stopSelf()
-            }
+    private fun buildNotice(detection: BallDetectionResult?): Notification {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Ball Tracker", NotificationManager.IMPORTANCE_LOW))
+        fun actionIntent(action: String, id: Int): PendingIntent = PendingIntent.getService(
+            this, id, Intent(this, CaptureAndTrackService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        windowManager.addView(controlPanelView, panelParams)
-    }
-
-    private fun startScreenCapture() {
-        imageReader = ImageReader.newInstance(screenWidth, screenHeight, PixelFormat.RGBA_8888, 2)
-
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "BallCaptureDisplay",
-            screenWidth,
-            screenHeight,
-            screenDensity,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            visionHandler
-        )
-
-        imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-            try {
-                if (!isTrackingActive) return@setOnImageAvailableListener
-
-                val plane = image.planes[0]
-                val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
-                val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * screenWidth
-
-                val paddedWidth = screenWidth + rowPadding / pixelStride
-                val rgbaMat = Mat(screenHeight, paddedWidth, CvType.CV_8UC4, buffer)
-
-                val result = try {
-                    trackerEngine.processFrame(rgbaMat, SystemClock.elapsedRealtime())
-                } finally {
-                    rgbaMat.release()
-                }
-
-                hudView.post { if (isTrackingActive) hudView.updateDetection(result) }
-                controlPanelView.updateTelemetry(result)
-
-                if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
-                    Handler(Looper.getMainLooper()).post {
-                        if (isTrackingActive && isAutoSwingEnabled) {
-                            AutoSwingAccessibilityService.instance?.performSwingTap(
-                                x = screenWidth * 0.80f,
-                                y = screenHeight * 0.75f
-                            )
-                        }
-                    }
-                }
-            } finally {
-                image.close()
-            }
-        }, visionHandler)
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "ball_tracker_channel"
-        val channel = NotificationChannel(channelId, "Ball Tracker", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-
-        val notification = Notification.Builder(this, channelId)
-            .setContentTitle("Ball Tracker 실행 중")
-            .setContentText("실시간 공 궤적 및 스트라이크/볼 분석 중")
+        val verdict = when {
+            detection == null -> "공 탐색 중"
+            detection.isStrikePredicted -> "STRIKE"
+            else -> "BALL"
+        }
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("Ball Tracker · $verdict")
+            .setContentText(if (autoTap) "자동 터치 켜짐" else "수동 조작 모드")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null, if (autoTap) "자동 터치 끄기" else "자동 터치 켜기", actionIntent(ACTION_TOGGLE, 1)).build())
+            .addAction(Notification.Action.Builder(null, "종료", actionIntent(ACTION_STOP, 2)).build())
             .build()
+    }
 
-        startForeground(1001, notification)
+    private fun notifyStatus(detection: BallDetectionResult?) {
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTICE_ID, buildNotice(detection))
+        } catch (_: SecurityException) { /* Notification permission may be denied. */ }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
-        isTrackingActive = false
-        imageReader?.setOnImageAvailableListener(null, null)
-        virtualDisplay?.release()
-        mediaProjection?.stop()
-        if (::visionHandler.isInitialized) {
-            visionHandler.post {
-                trackerEngine.close()
-                imageReader?.close()
-                visionThread.quitSafely()
+        running = false
+        autoTap = false
+        reader?.setOnImageAvailableListener(null, null)
+        display?.release()
+        projection?.stop()
+        if (::worker.isInitialized) {
+            worker.post {
+                if (::engine.isInitialized) engine.close()
+                reader?.close()
+                thread.quitSafely()
             }
-        } else {
-            imageReader?.close()
         }
-        if (::hudView.isInitialized) windowManager.removeView(hudView)
-        if (::controlPanelView.isInitialized) windowManager.removeView(controlPanelView)
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL = "ball_tracker_channel"
+        private const val NOTICE_ID = 1001
+        private const val ACTION_STOP = "com.example.linetracker.STOP"
+        private const val ACTION_TOGGLE = "com.example.linetracker.TOGGLE"
+    }
 }
