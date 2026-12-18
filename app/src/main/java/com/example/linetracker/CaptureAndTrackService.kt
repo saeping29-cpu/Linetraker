@@ -107,8 +107,8 @@ class CaptureAndTrackService : Service() {
             onToggleTracking = { active ->
                 isTrackingActive = active
                 if (!active) {
-                    visionHandler.post { trackerEngine.reset() }
-                    hudView.updateDetection(null)
+                    isAutoSwingEnabled = false
+                    stopSelf()
                 }
             },
             onSwingYChanged = { ratio ->
