@@ -19,7 +19,7 @@ class FloatingControlPanelView(
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
-    private var isTracking = false
+    private var isTracking = true
     private var isAutoSwingEnabled = false
     private val statusDot: TextView
     private val infoText: TextView
@@ -63,8 +63,8 @@ class FloatingControlPanelView(
             setPadding(0, 14, 0, 14)
         }
         statusDot = TextView(context).apply {
-            text = "● 일시정지"
-            setTextColor(Color.rgb(255, 171, 0))
+            text = "● 추적 중"
+            setTextColor(Color.rgb(0, 230, 118))
             textSize = 12f
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -143,7 +143,7 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         val autoSwingSwitch = Switch(context).apply {
-            text = "자동 터치 (기본 꺼짐)"
+            text = "자동 스윙 (스트라이크만)"
             setTextColor(Color.WHITE)
             textSize = 12f
             isChecked = false
