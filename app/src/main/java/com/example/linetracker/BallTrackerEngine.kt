@@ -118,13 +118,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 if (area < 3 * scale * scale || area > 700 * scale * scale) continue
                 val box = Imgproc.boundingRect(contour)
                 val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height).coerceAtLeast(1)
-                if (aspect > 3.5) continue
+                // 세로로 늘어진 공 잔상은 조금 더 긴 형태도 허용한다.
+                val verticalStreak = box.height >= box.width * 1.45
+                if (aspect > (if (verticalStreak) 4.5 else 3.5)) continue
                 val points = MatOfPoint2f(*contour.toArray())
                 try {
                     val perimeter = Imgproc.arcLength(points, true)
                     if (perimeter <= 0) continue
                     val roundness = 4 * PI * area / (perimeter * perimeter)
-                    if (roundness < 0.25) continue
+                    if (roundness < (if (verticalStreak) 0.18 else 0.25)) continue
                     val center = Point()
                     val radius = FloatArray(1)
                     Imgproc.minEnclosingCircle(points, center, radius)
@@ -152,8 +154,24 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     val appeared = try { Core.countNonZero(changedPatch).toDouble() / innerArea }
                         finally { changedPatch.release() }
                     if (appeared < 0.12) continue
-                    candidates.add(Sample(timestampMs, left + center.x.toFloat(), top + center.y.toFloat(),
-                        radius[0], roundness + minOf(contrast / 80.0, 1.0) + appeared))
+                    // 잔상이 아래로 길게 이어지면 원 전체의 중심은 공 앞쪽보다 뒤에 있다.
+                    // 아래쪽 끝의 폭을 이용해 공 중심과 반지름을 근사한다.
+                    var ballX = center.x.toFloat()
+                    var ballY = center.y.toFloat()
+                    var ballRadius = radius[0]
+                    if (verticalStreak) {
+                        val tipBandTop = box.y + box.height * 0.72
+                        val tipPoints = contour.toArray().filter { it.y >= tipBandTop }
+                        if (tipPoints.isNotEmpty()) {
+                            val tipLeft = tipPoints.minOf { it.x }
+                            val tipRight = tipPoints.maxOf { it.x }
+                            ballX = ((tipLeft + tipRight) / 2.0).toFloat()
+                            ballRadius = (box.width * 0.5f).coerceAtLeast(1f)
+                            ballY = (box.y + box.height - ballRadius).toFloat()
+                        }
+                    }
+                    candidates.add(Sample(timestampMs, left + ballX, top + ballY,
+                        ballRadius, roundness + minOf(contrast / 80.0, 1.0) + appeared))
                 } finally { points.release() }
             }
             candidateCount = candidates.size
@@ -281,5 +299,6 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
     fun close() { reset(); kernel.release() }
 }
+
 
 
