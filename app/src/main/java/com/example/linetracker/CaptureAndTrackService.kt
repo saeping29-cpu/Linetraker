@@ -15,6 +15,13 @@ import android.view.WindowManager
 import org.opencv.android.OpenCVLoader
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.Rect
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.widget.Toast
+import java.io.File
 
 class CaptureAndTrackService : Service() {
 
@@ -33,6 +40,14 @@ class CaptureAndTrackService : Service() {
     private var screenWidth = 0
     private var screenHeight = 0
     private var screenDensity = 0
+    private var recorder: ScreenRecorder? = null
+    private var recordingFile: File? = null
+    private var recordWidth = 0
+    private var recordHeight = 0
+    private var nextFrameNs = 0L
+    private var fpsStart = 0L
+    private var frameCount = 0
+    private var lastUi = 0L
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
 
@@ -122,6 +137,7 @@ class CaptureAndTrackService : Service() {
             onAutoSwingToggled = { enabled ->
                 isAutoSwingEnabled = enabled
             },
+            onRecordToggle = { visionHandler.post { toggleRecording() } },
             onCloseRequested = {
                 stopSelf()
             }
@@ -157,12 +173,23 @@ class CaptureAndTrackService : Service() {
                 val paddedWidth = screenWidth + rowPadding / pixelStride
                 val rgbaMat = Mat(screenHeight, paddedWidth, CvType.CV_8UC4, buffer)
 
+                val now = SystemClock.elapsedRealtime()
                 val result = try {
-                    trackerEngine.processFrame(rgbaMat, SystemClock.elapsedRealtime())
+                    recordFrame(rgbaMat)
+                    trackerEngine.processFrame(rgbaMat, now)
                 } finally { rgbaMat.release() }
-
+                frameCount++
+                if (fpsStart == 0L) fpsStart = now
+                if (now - fpsStart >= 1000) {
+                    controlPanelView.updateFps((frameCount * 1000L / (now - fpsStart)).toInt())
+                    frameCount = 0
+                    fpsStart = now
+                }
                 hudView.post { if (isTrackingActive) hudView.updateDetection(result) }
-                controlPanelView.updateTelemetry(result)
+                if (now - lastUi >= 100) {
+                    lastUi = now
+                    controlPanelView.updateTelemetry(result)
+                }
 
                 if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
                     Handler(Looper.getMainLooper()).post {
@@ -175,6 +202,76 @@ class CaptureAndTrackService : Service() {
                 image.close()
             }
         }, visionHandler)
+    }
+
+    private fun toggleRecording() {
+        if (recorder != null) { finishRecording(); return }
+        val scale = minOf(1.0, 960.0 / screenWidth)
+        recordWidth = ((screenWidth * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        recordHeight = ((screenHeight * scale).toInt() / 2 * 2).coerceAtLeast(2)
+        val file = File(cacheDir, "LineTracker_${System.currentTimeMillis()}.mp4")
+        recordingFile = file
+        recorder = ScreenRecorder(file, recordWidth, recordHeight)
+        nextFrameNs = 0L
+        controlPanelView.updateRecording(true)
+    }
+
+    private fun recordFrame(frame: Mat) {
+        val active = recorder ?: return
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (now < nextFrameNs) return
+        nextFrameNs = if (nextFrameNs == 0L || now - nextFrameNs > 50_000_000L) now + 25_000_000L else nextFrameNs + 25_000_000L
+        val crop = Mat(frame, Rect(0, 0, screenWidth, screenHeight))
+        val resized = Mat()
+        val yuv = Mat()
+        try {
+            Imgproc.resize(crop, resized, Size(recordWidth.toDouble(), recordHeight.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+            Imgproc.cvtColor(resized, yuv, Imgproc.COLOR_RGBA2YUV_I420)
+            val bytes = ByteArray(recordWidth * recordHeight * 3 / 2)
+            yuv.get(0, 0, bytes)
+            active.offer(bytes, now)
+        } finally { crop.release(); resized.release(); yuv.release() }
+    }
+
+    private fun finishRecording() {
+        val active = recorder ?: return
+        val file = recordingFile
+        recorder = null
+        recordingFile = null
+        if (::controlPanelView.isInitialized) controlPanelView.updateRecording(false)
+        Thread {
+            active.finish()
+            if (file != null && file.exists() && file.length() > 0) {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+                            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/LineTracker")
+                            put(MediaStore.Video.Media.IS_PENDING, 1)
+                        }
+                        val resolver = contentResolver
+                        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: error("저장 위치 생성 실패")
+                        try {
+                            resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+                            resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                        } catch (e: Exception) { resolver.delete(uri, null, null); throw e }
+                    } else {
+                        val dir = getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES) ?: filesDir
+                        dir.mkdirs()
+                        file.copyTo(File(dir, file.name), overwrite = true)
+                    }
+                    file.delete()
+                    Handler(Looper.getMainLooper()).post { Toast.makeText(this, "녹화 영상 저장 완료", Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) {
+                    android.util.Log.e("BallTracker", "영상 저장 실패", e)
+                    Handler(Looper.getMainLooper()).post { Toast.makeText(this, "영상 저장 실패", Toast.LENGTH_LONG).show() }
+                }
+            } else {
+                Handler(Looper.getMainLooper()).post { Toast.makeText(this, "녹화 실패", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
     }
 
     private fun startForegroundNotification() {
@@ -193,10 +290,15 @@ class CaptureAndTrackService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
-        imageReader?.close()
         mediaProjection?.stop()
-        visionThread.quitSafely()
+        visionHandler.post {
+            finishRecording()
+            imageReader?.close()
+            trackerEngine.close()
+            visionThread.quitSafely()
+        }
         if (::hudView.isInitialized) windowManager.removeView(hudView)
         if (::controlPanelView.isInitialized) windowManager.removeView(controlPanelView)
     }
