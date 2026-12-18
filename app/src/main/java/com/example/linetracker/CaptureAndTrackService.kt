@@ -105,19 +105,19 @@ class CaptureAndTrackService : Service() {
 
     private fun buildNotice(detection: BallDetectionResult?): Notification {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Ball Tracker", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "야구공 추적 알림", NotificationManager.IMPORTANCE_LOW))
         fun actionIntent(action: String, id: Int): PendingIntent = PendingIntent.getService(
             this, id, Intent(this, CaptureAndTrackService::class.java).setAction(action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val verdict = when {
             detection == null -> "공 탐색 중"
-            detection.isStrikePredicted -> "STRIKE"
-            else -> "BALL"
+            detection.isStrikePredicted -> "스트라이크"
+            else -> "볼"
         }
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("Ball Tracker · $verdict")
+            .setContentTitle("야구공 추적 · $verdict")
             .setContentText(if (autoTap) "자동 터치 켜짐" else "수동 조작 모드")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
