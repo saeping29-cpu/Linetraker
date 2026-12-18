@@ -39,7 +39,7 @@ class FloatingControlPanelView(
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(context).apply {
-            text = "Ball Tracker v1.0"
+            text = "야구공 추적기"
             setTextColor(Color.WHITE)
             textSize = 14f
             paint.isFakeBoldText = true
@@ -63,31 +63,31 @@ class FloatingControlPanelView(
             setPadding(0, 14, 0, 14)
         }
         statusDot = TextView(context).apply {
-            text = "● PAUSED"
+            text = "● 일시정지"
             setTextColor(Color.rgb(255, 171, 0))
             textSize = 12f
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         val startBtn = Button(context).apply {
-            text = "START"
+            text = "시작"
             textSize = 11f
             setBackgroundColor(Color.rgb(46, 125, 50))
             setTextColor(Color.WHITE)
             setOnClickListener {
                 isTracking = true
-                statusDot.text = "● TRACKING"
+                statusDot.text = "● 추적 중"
                 statusDot.setTextColor(Color.rgb(0, 230, 118))
                 onToggleTracking(true)
             }
         }
         val stopBtn = Button(context).apply {
-            text = "STOP"
+            text = "정지"
             textSize = 11f
             setBackgroundColor(Color.rgb(66, 66, 66))
             setTextColor(Color.WHITE)
             setOnClickListener {
                 isTracking = false
-                statusDot.text = "● PAUSED"
+                statusDot.text = "● 일시정지"
                 statusDot.setTextColor(Color.rgb(255, 171, 0))
                 onToggleTracking(false)
             }
@@ -97,9 +97,9 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // Swing Y-Threshold 슬라이더 (50% ~ 70%)
+        // 스윙 기준 높이 슬라이더 (50% ~ 70%)
         val swingLabel = TextView(context).apply {
-            text = "Swing Y-Threshold: 60%"
+            text = "스윙 기준 높이: 60%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
@@ -109,7 +109,7 @@ class FloatingControlPanelView(
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 50 + p
-                    swingLabel.text = "Swing Y-Threshold: $pct%"
+                    swingLabel.text = "스윙 기준 높이: $pct%"
                     onSwingYChanged(pct / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -119,9 +119,9 @@ class FloatingControlPanelView(
         addView(swingLabel)
         addView(swingSeek)
 
-        // Delay (Latency) 슬라이더 (0ms ~ 150ms)
+        // 터치 지연 슬라이더 (0ms ~ 150ms)
         val delayLabel = TextView(context).apply {
-            text = "Delay (Latency): 70ms"
+            text = "터치 지연: 70ms"
             setTextColor(Color.LTGRAY)
             textSize = 12f
             setPadding(0, 10, 0, 0)
@@ -131,7 +131,7 @@ class FloatingControlPanelView(
             progress = 70
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    delayLabel.text = "Delay (Latency): ${p}ms"
+                    delayLabel.text = "터치 지연: ${p}ms"
                     onLatencyChanged(p.toLong())
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -157,7 +157,7 @@ class FloatingControlPanelView(
 
         // 실시간 좌표/판정 로그
         infoText = TextView(context).apply {
-            text = "Ball: 대기 중\nTrajectory: -"
+            text = "공: 대기 중\n궤적: -"
             setTextColor(Color.rgb(176, 190, 197))
             textSize = 11f
             setPadding(0, 8, 0, 0)
@@ -193,10 +193,10 @@ class FloatingControlPanelView(
     fun updateTelemetry(result: BallDetectionResult?) {
         post {
             if (result == null) {
-                infoText.text = "Ball: 탐색 중...\nTrajectory: -"
+                infoText.text = "공: 탐색 중...\n궤적: -"
             } else {
-                val verdict = if (result.isStrikePredicted) "STRIKE (IN-ZONE)" else "BALL (OUT)"
-                infoText.text = "Ball: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\nTrajectory: $verdict"
+                val verdict = if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
+                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
             }
         }
     }
