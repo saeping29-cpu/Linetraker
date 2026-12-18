@@ -102,7 +102,7 @@ class BallOverlayHudView(context: Context) : View(context) {
             canvas.drawCircle(ball.x, ball.y, ball.radius + 12f, ballRingPaint)
 
             // 상태 텍스트
-            val tag = if (ball.isStrikePredicted) "STRIKE" else "BALL"
+            val tag = if (ball.isStrikePredicted) "스트라이크" else "볼"
             labelPaint.color = baseColor
             canvas.drawText(tag, ball.x + ball.radius + 18f, ball.y + 10f, labelPaint)
         }
