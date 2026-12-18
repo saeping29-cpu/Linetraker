@@ -75,6 +75,13 @@ class CaptureAndTrackService : Service() {
         screenDensity = metrics.densityDpi
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
+        val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
+        val region = android.graphics.RectF(
+            prefs.getFloat("left", 0.41f), prefs.getFloat("top", 0.30f),
+            prefs.getFloat("right", 0.59f), prefs.getFloat("bottom", 0.75f)
+        )
+        if (region.left >= 0 && region.top >= 0 && region.right <= 1 && region.bottom <= 1 &&
+            region.width() >= 0.05f && region.height() >= 0.05f) trackerEngine.roiRatio = region
 
         visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         visionHandler = Handler(visionThread.looper)
@@ -101,6 +108,7 @@ class CaptureAndTrackService : Service() {
 
     private fun setupOverlayHud() {
         hudView = BallOverlayHudView(this)
+        hudView.roiRatio = android.graphics.RectF(trackerEngine.roiRatio)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -153,6 +161,20 @@ class CaptureAndTrackService : Service() {
                 isAutoSwingEnabled = enabled
             },
             onRecordToggle = { visionHandler.post { toggleRecording() } },
+            onAdjustRegion = {
+                RegionCalibrationDialog.show(this, android.graphics.RectF(hudView.roiRatio)) { region ->
+                    val copy = android.graphics.RectF(region)
+                    hudView.roiRatio = android.graphics.RectF(copy)
+                    hudView.postInvalidate()
+                    getSharedPreferences("tracking_region", MODE_PRIVATE).edit()
+                        .putFloat("left", copy.left).putFloat("top", copy.top)
+                        .putFloat("right", copy.right).putFloat("bottom", copy.bottom).apply()
+                    visionHandler.post {
+                        trackerEngine.roiRatio = copy
+                        trackerEngine.reset()
+                    }
+                }
+            },
             onCloseRequested = {
                 stopSelf()
             }
