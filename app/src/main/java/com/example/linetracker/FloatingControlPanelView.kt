@@ -16,6 +16,7 @@ class FloatingControlPanelView(
     private val onSwingYChanged: (Float) -> Unit,
     private val onLatencyChanged: (Long) -> Unit,
     private val onAutoSwingToggled: (Boolean) -> Unit,
+    private val onRecordToggle: () -> Unit,
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
@@ -23,6 +24,8 @@ class FloatingControlPanelView(
     private var isAutoSwingEnabled = false
     private val statusDot: TextView
     private val infoText: TextView
+    private val recordButton: Button
+    private val fpsText: TextView
 
     init {
         orientation = VERTICAL
@@ -163,6 +166,16 @@ class FloatingControlPanelView(
             setPadding(0, 8, 0, 0)
         }
         addView(infoText)
+        fpsText = TextView(context).apply {
+            text = "처리 속도: 측정 중"
+            setTextColor(Color.LTGRAY)
+        }
+        addView(fpsText)
+        recordButton = Button(context).apply {
+            text = "녹화 시작"
+            setOnClickListener { onRecordToggle() }
+        }
+        addView(recordButton)
 
         // 드래그로 패널 위치 이동
         var initialX = 0
@@ -188,6 +201,14 @@ class FloatingControlPanelView(
                 else -> false
             }
         }
+    }
+
+    fun updateRecording(recording: Boolean) {
+        post { recordButton.text = if (recording) "녹화 정지" else "녹화 시작" }
+    }
+
+    fun updateFps(fps: Int) {
+        post { fpsText.text = "처리 속도: ${fps} fps" }
     }
 
     fun updateTelemetry(result: BallDetectionResult?) {
