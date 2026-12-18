@@ -187,6 +187,11 @@ class BallTrackerEngine(
         )
     }
 
+    fun close() {
+        reset()
+        kernel.release()
+    }
+
     fun reset() {
         trajectory.clear()
         prevGrayMat?.release()
