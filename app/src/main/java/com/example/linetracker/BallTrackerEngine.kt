@@ -28,6 +28,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private class Track(val points: MutableList<Sample>) {
         var misses = 0
         var confirmed = false
+        var triggered = false
         fun last() = points.last()
         fun estimate(t: Long): Pair<Float, Float> {
             val b = last()
@@ -242,8 +243,30 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val margin = last.r * 1.2f
         val strike = px in (screenWidth * strikeZoneRatio.left - margin)..(screenWidth * strikeZoneRatio.right + margin) &&
             last.y <= screenHeight * strikeZoneRatio.bottom + last.r * 2
-        val trigger = !predicted && track.confirmed && track.misses == 0 && vy > 0.03f && last.y < target && last.y + vy * latencyOffsetMs >= target
+        val trigger = !predicted && !track.triggered && verifyArrival(track, target)
+        if (trigger) track.triggered = true
         return BallDetectionResult(last.x, last.y, last.r, strike, px, target, trigger, predicted)
+    }
+
+    // 도착 직전에는 마지막 세 실측점으로 다시 확인한다. 예측점은 사용하지 않는다.
+    private fun verifyArrival(track: Track, target: Float): Boolean {
+        if (!track.confirmed || track.misses != 0 || track.points.size < 4) return false
+        val a = track.points[track.points.size - 3]
+        val b = track.points[track.points.size - 2]
+        val c = track.last()
+        val dt1 = b.t - a.t
+        val dt2 = c.t - b.t
+        if (dt1 !in 1L..65L || dt2 !in 1L..65L) return false
+        val ratio = dt2.toFloat() / dt1.toFloat()
+        val expectedX = b.x + (b.x - a.x) * ratio
+        val expectedY = b.y + (b.y - a.y) * ratio
+        val residual = hypot((c.x - expectedX).toDouble(), (c.y - expectedY).toDouble())
+        if (residual > maxOf(6 * scale, c.r * 1.5)) return false
+        if (b.y <= a.y || c.y <= b.y) return false
+        val speedY = (c.y - a.y) / (c.t - a.t).toFloat()
+        if (speedY <= 0.03f || c.y >= target) return false
+        val remainingMs = (target - c.y) / speedY
+        return remainingMs > 0 && remainingMs <= latencyOffsetMs.coerceIn(0L, 500L).toFloat()
     }
 
     fun reset() {
@@ -258,4 +281,5 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
     fun close() { reset(); kernel.release() }
 }
+
 
