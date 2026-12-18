@@ -216,7 +216,7 @@ class FloatingControlPanelView(
             if (result == null) {
                 infoText.text = "공: 탐색 중...\n궤적: -"
             } else {
-                val verdict = if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
+                val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
                 infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
             }
         }
