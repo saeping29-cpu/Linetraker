@@ -38,6 +38,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         }
     }
     private val tracks = mutableListOf<Track>()
+    private var locked: Track? = null
     private var previous: Mat? = null
     private var lastRegion: Rect? = null
     private var sceneUntil = 0L
@@ -78,6 +79,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
             if (changed > 0.48 || Core.mean(diff).`val`[0] > 32.0) {
                 tracks.clear()
+                locked = null
                 sceneUntil = timestampMs + 300
             }
             sceneChanging = timestampMs < sceneUntil
@@ -155,11 +157,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         for (sample in unused.take((8 - tracks.size).coerceAtLeast(0))) {
             tracks.add(Track(mutableListOf(sample)))
         }
-        val best = tracks.filter { it.confirmed && it.misses == 0 }
-            .maxByOrNull { it.points.size * 3.0 + it.points.last().quality }
-        if (best != null) return result(best, false)
-        val gap = tracks.filter { it.confirmed && it.misses > 0 && now - it.last().t in 0..80 }
-            .maxByOrNull { it.points.size }
+        if (locked !in tracks || locked?.confirmed != true) locked = null
+        if (locked == null) {
+            locked = tracks.filter { it.confirmed && it.misses == 0 }
+                .maxByOrNull { it.points.size * 3.0 + it.points.last().quality }
+        }
+        val best = locked
+        if (best != null && best.misses == 0) return result(best, false)
+        val gap = best?.takeIf { it.misses > 0 && now - it.last().t in 0..60 }
         if (gap != null) {
             val (x, y) = gap.estimate(now)
             if (region.contains(Point(x.toDouble(), y.toDouble()))) {
@@ -170,14 +175,26 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     private fun coherent(p: List<Sample>): Boolean {
-        if (p.size < 3) return false
-        val a = p[p.size - 3]; val b = p[p.size - 2]; val c = p.last()
-        val ux = (b.x - a.x).toDouble(); val uy = (b.y - a.y).toDouble()
-        val vx = (c.x - b.x).toDouble(); val vy = (c.y - b.y).toDouble()
-        val u = hypot(ux, uy); val v = hypot(vx, vy)
-        return u >= scale && v >= scale && c.y > a.y &&
-            hypot((c.x - a.x).toDouble(), (c.y - a.y).toDouble()) >= maxOf(4 * scale, c.r * 0.7) &&
-            (ux * vx + uy * vy) / (u * v).coerceAtLeast(0.001) >= 0.55
+        // Require a sustained, time-consistent path before showing a ball.
+        if (p.size < 4) return false
+        val window = p.takeLast(4)
+        val first = window.first()
+        val last = window.last()
+        val duration = (last.t - first.t).toDouble()
+        val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.10)
+        if (duration < 30 || duration > 180 || last.y - first.y < minTravel) return false
+        val vx = (last.x - first.x) / duration
+        val vy = (last.y - first.y) / duration
+        var error = 0.0
+        for (i in 1 until window.size) {
+            val a = window[i - 1]
+            val b = window[i]
+            if (b.t <= a.t || b.y < a.y - 2 * scale) return false
+            val elapsed = (b.t - first.t).toDouble()
+            error = maxOf(error, hypot(b.x - (first.x + vx * elapsed), b.y - (first.y + vy * elapsed)))
+        }
+        if (last.r < first.r * 0.65f || last.r > first.r * 3.0f) return false
+        return error <= maxOf(5 * scale, last.r * 1.5)
     }
 
     private fun result(track: Track, predicted: Boolean): BallDetectionResult {
@@ -198,6 +215,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     fun reset() {
         tracks.clear()
+        locked = null
         previous?.release()
         previous = null
         lastRegion = null
