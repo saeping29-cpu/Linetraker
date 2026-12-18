@@ -61,7 +61,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             // Discard camera cuts and broad screen transitions.
             Imgproc.threshold(diff, motion, 18.0, 255.0, Imgproc.THRESH_BINARY)
             val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
-            if (changed > 0.48 || Core.mean(diff).valArray[0] > 32.0) {
+            if (changed > 0.48 || Core.mean(diff).`val`[0] > 32.0) {
                 track.clear()
                 return null
             }
