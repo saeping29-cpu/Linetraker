@@ -17,11 +17,11 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
         try {
             val row = JSONObject().apply {
                 put("t_ms", (timeNs - firstNs) / 1_000_000.0)
-                put("roi_left", region.x); put("roi_top", region.y)
-                put("roi_width", region.width); put("roi_height", region.height)
+                put("roi_left", region.left); put("roi_top", region.top)
+                put("roi_width", region.width()); put("roi_height", region.height())
                 put("candidates", candidates); put("scene_change", scene)
-                put("x", if (result == null) JSONObject.NULL else (result.x - region.x) / region.width.toDouble())
-                put("y", if (result == null) JSONObject.NULL else (result.y - region.y) / region.height.toDouble())
+                put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
+                put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
                 put("predicted", result?.isPredicted ?: false)
             }
             out.write(row.toString())
