@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    >
 
     <!-- 1. 플로팅 HUD 및 공 색상 오버레이 표시 권한 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
