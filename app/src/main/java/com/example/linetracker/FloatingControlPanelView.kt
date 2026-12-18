@@ -17,6 +17,7 @@ class FloatingControlPanelView(
     private val onLatencyChanged: (Long) -> Unit,
     private val onAutoSwingToggled: (Boolean) -> Unit,
     private val onRecordToggle: () -> Unit,
+    private val onAdjustRegion: () -> Unit,
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
@@ -166,6 +167,11 @@ class FloatingControlPanelView(
             setPadding(0, 8, 0, 0)
         }
         addView(infoText)
+        addView(Button(context).apply {
+            text = "탐지 범위 조정"
+            textSize = 11f
+            setOnClickListener { onAdjustRegion() }
+        })
         fpsText = TextView(context).apply {
             text = "처리 속도: 측정 중"
             setTextColor(Color.LTGRAY)
