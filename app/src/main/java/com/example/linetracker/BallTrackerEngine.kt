@@ -11,7 +11,8 @@ data class BallDetectionResult(
     val x: Float, val y: Float, val radius: Float,
     val isStrikePredicted: Boolean,
     val predictedImpactX: Float, val predictedImpactY: Float,
-    val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false
+    val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false,
+    val isTentative: Boolean = false
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
@@ -223,7 +224,33 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 return BallDetectionResult(x, y, gap.last().r, false, x, y, false, true)
             }
         }
+        // 초기 후보는 화면에만 표시하고 스윙 판정에는 사용하지 않는다.
+        if (best == null) {
+            val early = tracks.filter { it.misses == 0 && !it.confirmed && earlyCoherent(it.points) }
+                .maxByOrNull { it.last().quality }
+            if (early != null) {
+                val p = early.last()
+                return BallDetectionResult(p.x, p.y, p.r, false, p.x, p.y, false,
+                    isTentative = true)
+            }
+        }
         return null
+    }
+
+    private fun earlyCoherent(points: List<Sample>): Boolean {
+        if (points.size < 3) return false
+        val a = points[points.size - 3]
+        val b = points[points.size - 2]
+        val c = points.last()
+        val dt1 = b.t - a.t
+        val dt2 = c.t - b.t
+        if (dt1 !in 1L..65L || dt2 !in 1L..65L) return false
+        if (b.y <= a.y || c.y <= b.y || c.y - a.y < 4 * scale) return false
+        val ratio = dt2.toDouble() / dt1
+        val ex = b.x + (b.x - a.x) * ratio
+        val ey = b.y + (b.y - a.y) * ratio
+        val error = hypot(c.x - ex, c.y - ey)
+        return error <= maxOf(5 * scale, c.r * 1.5)
     }
 
     private fun coherent(p: List<Sample>): Boolean {
@@ -299,6 +326,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
     fun close() { reset(); kernel.release() }
 }
+
 
 
 
