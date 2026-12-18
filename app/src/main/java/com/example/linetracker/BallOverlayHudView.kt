@@ -83,7 +83,7 @@ class BallOverlayHudView(context: Context) : View(context) {
         }
 
         currentDetection?.let { ball ->
-            val baseColor = if (ball.isStrikePredicted) {
+            val baseColor = if (ball.isPredicted) Color.YELLOW else if (ball.isStrikePredicted) {
                 Color.rgb(0, 230, 118) // STRIKE: 초록색
             } else {
                 Color.rgb(255, 23, 68)  // BALL: 빨간색
@@ -95,14 +95,14 @@ class BallOverlayHudView(context: Context) : View(context) {
 
             // 공 위에 반투명 색상 채우기
             ballFillPaint.color = Color.argb(175, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            canvas.drawCircle(ball.x, ball.y, ball.radius + 4f, ballFillPaint)
+            if (!ball.isPredicted) canvas.drawCircle(ball.x, ball.y, ball.radius + 4f, ballFillPaint)
 
             // 공 바깥쪽 링
             ballRingPaint.color = baseColor
             canvas.drawCircle(ball.x, ball.y, ball.radius + 12f, ballRingPaint)
 
             // 상태 텍스트
-            val tag = if (ball.isStrikePredicted) "스트라이크" else "볼"
+            val tag = if (ball.isPredicted) "위치 예측" else if (ball.isStrikePredicted) "스트라이크" else "볼"
             labelPaint.color = baseColor
             canvas.drawText(tag, ball.x + ball.radius + 18f, ball.y + 10f, labelPaint)
         }
