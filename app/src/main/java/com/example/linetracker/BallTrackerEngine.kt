@@ -55,6 +55,7 @@ class BallTrackerEngine(
         Imgproc.cvtColor(roiMat, currGray, Imgproc.COLOR_RGBA2GRAY)
         Imgproc.GaussianBlur(currGray, currGray, Size(5.0, 5.0), 0.0)
 
+        val diffMask = Mat()
         if (prevGrayMat == null || prevGrayMat!!.size() != currGray.size()) {
             prevGrayMat?.release()
             prevGrayMat = currGray.clone()
@@ -62,7 +63,6 @@ class BallTrackerEngine(
             currGray.release()
             return null
         }
-        val diffMask = Mat()
         Core.absdiff(currGray, prevGrayMat, diffMask)
         Imgproc.threshold(diffMask, diffMask, 25.0, 255.0, Imgproc.THRESH_BINARY)
 
@@ -185,11 +185,6 @@ class BallTrackerEngine(
             predictedImpactY = predY,
             shouldTriggerSwing = triggerSwing
         )
-    }
-
-    fun close() {
-        reset()
-        kernel.release()
     }
 
     fun reset() {
