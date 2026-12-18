@@ -98,6 +98,8 @@ class CaptureAndTrackService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            // Allow Android 12+ to pass touches through the non-touchable HUD.
+            alpha = 0.5f
         }
         windowManager.addView(hudView, params)
     }
@@ -185,7 +187,13 @@ class CaptureAndTrackService : Service() {
                     frameCount = 0
                     fpsStart = now
                 }
-                hudView.post { if (isTrackingActive) hudView.updateDetection(result) }
+                val changing = trackerEngine.sceneChanging
+                hudView.post {
+                    if (isTrackingActive) {
+                        hudView.showRoiGuide = !changing
+                        hudView.updateDetection(result)
+                    }
+                }
                 if (now - lastUi >= 100) {
                     lastUi = now
                     controlPanelView.updateTelemetry(result)
