@@ -34,7 +34,6 @@ class CaptureAndTrackService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var width = 0
     private var height = 0
-    @Volatile private var autoTap = false
     @Volatile private var running = false
     private var lastNotice = 0L
     private var lastPreview = 0L
@@ -53,12 +52,6 @@ class CaptureAndTrackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
-            ACTION_TOGGLE -> {
-                autoTap = !autoTap
-                if (!running) { stopSelf(); return START_NOT_STICKY }
-                notifyStatus(null)
-                return START_NOT_STICKY
-            }
         }
         if (projection != null) return START_NOT_STICKY
         val data = intent?.getParcelableExtra<Intent>("DATA")
@@ -104,11 +97,6 @@ class CaptureAndTrackService : Service() {
                         if (now - lastNotice >= 2000) {
                             lastNotice = now
                             main.post { if (running) notifyStatus(detection) }
-                        }
-                        if (autoTap && detection?.shouldTriggerSwing == true && detection.isStrikePredicted) {
-                            main.post {
-                                if (running && autoTap) AutoSwingAccessibilityService.instance?.performSwingTap(width * .80f, height * .75f)
-                            }
                         }
                     } catch (e: RuntimeException) {
                         android.util.Log.e("BallTracker", "Frame processing failed", e)
@@ -186,10 +174,9 @@ class CaptureAndTrackService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle("야구공 추적 · $verdict")
-            .setContentText(if (autoTap) "자동 터치 켜짐" else "수동 조작 모드")
+            .setContentText("수동 조작 모드")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, if (autoTap) "자동 터치 끄기" else "자동 터치 켜기", actionIntent(ACTION_TOGGLE, 1)).build())
             .addAction(Notification.Action.Builder(null, "종료", actionIntent(ACTION_STOP, 2)).build())
             .build()
     }
@@ -202,7 +189,6 @@ class CaptureAndTrackService : Service() {
 
     override fun onDestroy() {
         running = false
-        autoTap = false
         preview?.let { view -> try { windowManager?.removeView(view) } catch (_: RuntimeException) { } }
         preview = null
         windowManager = null
@@ -225,6 +211,5 @@ class CaptureAndTrackService : Service() {
         private const val CHANNEL = "ball_tracker_channel"
         private const val NOTICE_ID = 1001
         private const val ACTION_STOP = "com.example.linetracker.STOP"
-        private const val ACTION_TOGGLE = "com.example.linetracker.TOGGLE"
     }
 }
