@@ -14,7 +14,8 @@ data class BallDetectionResult(
     val isStrikePredicted: Boolean,
     val predictedImpactX: Float,
     val predictedImpactY: Float,
-    val shouldTriggerSwing: Boolean
+    val shouldTriggerSwing: Boolean,
+    val isPredicted: Boolean = false
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
@@ -121,6 +122,19 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 }
             }
             if (chosen == null) {
+                // Preserve a confirmed track briefly across missed frames.
+                // Predictions are display-only and can never trigger a tap.
+                if (anchor != null && prior != null && track.size >= 3) {
+                    val age = timestampMs - anchor.t
+                    val span = anchor.t - prior.t
+                    if (age in 0..100 && span in 1..120) {
+                        val x = anchor.x + (anchor.x - prior.x) * age.toFloat() / span
+                        val y = anchor.y + (anchor.y - prior.y) * age.toFloat() / span
+                        if (x >= left && x < left + width && y >= top && y < top + height) {
+                            return BallDetectionResult(x, y, anchor.r, false, x, y, false, true)
+                        }
+                    }
+                }
                 if (anchor != null && timestampMs - anchor.t > 100) track.clear()
                 return null
             }
