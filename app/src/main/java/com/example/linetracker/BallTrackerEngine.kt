@@ -206,12 +206,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val target = screenHeight * swingTriggerYRatio
         val time = if (vy > 0.03f) (target - last.y) / vy else Float.POSITIVE_INFINITY
         val px = last.x + vx * time.coerceIn(0f, 500f)
-        val margin = last.r * 1.2f
-        val strike = px in (screenWidth * strikeZoneRatio.left - margin)..(screenWidth * strikeZoneRatio.right + margin) &&
-            last.y <= screenHeight * strikeZoneRatio.bottom + last.r * 2
-        // Permit a short late window: a trajectory can become confirmed just after the line.
-        // The service deliberately ignores strike classification in swing test mode.
-        val trigger = !predicted && vy > 0.03f && time in -35f..(latencyOffsetMs + 40L).toFloat()
+        // Swing only while the observed, confirmed ball is inside the strike zone.
+        // The HUD and the gesture share this same condition.
+        val margin = last.r * 0.25f
+        val strike = last.x in (screenWidth * strikeZoneRatio.left + margin)..(screenWidth * strikeZoneRatio.right - margin) &&
+            last.y in (screenHeight * strikeZoneRatio.top + margin)..(screenHeight * strikeZoneRatio.bottom - margin)
+        val trigger = !predicted && strike
         return BallDetectionResult(last.x, last.y, last.r, strike, px, target, trigger, predicted)
     }
 
