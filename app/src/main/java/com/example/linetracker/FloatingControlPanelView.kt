@@ -126,14 +126,14 @@ class FloatingControlPanelView(
 
         // 터치 지연 슬라이더 (0ms ~ 150ms)
         val delayLabel = TextView(context).apply {
-            text = "터치 지연: 70ms"
+            text = "터치 지연: 0ms"
             setTextColor(Color.LTGRAY)
             textSize = 12f
             setPadding(0, 10, 0, 0)
         }
         val delaySeek = SeekBar(context).apply {
             max = 150
-            progress = 70
+            progress = 0
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     delayLabel.text = "터치 지연: ${p}ms"
