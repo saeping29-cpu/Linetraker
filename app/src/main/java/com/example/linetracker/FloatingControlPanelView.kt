@@ -148,7 +148,7 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         val autoSwingSwitch = Switch(context).apply {
-            text = "자동 스윙 (시험: 볼 포함)"
+            text = "자동 스윙 (확정된 공이 스트라이크존 안)"
             setTextColor(Color.WHITE)
             textSize = 12f
             isChecked = true
