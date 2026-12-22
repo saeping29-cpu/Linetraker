@@ -28,13 +28,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private class Track(val points: MutableList<Sample>) {
         var misses = 0
         var confirmed = false
+        var lastObservedAt: Long = points.last().t
         var swung = false
         fun last() = points.last()
         fun estimate(t: Long): Pair<Float, Float> {
             val b = last()
             val a = points.getOrNull(points.size - 2) ?: return b.x to b.y
             val dt = (b.t - a.t).coerceAtLeast(1).toFloat()
-            val ahead = (t - b.t).coerceIn(0, 100).toFloat()
+            val ahead = (t - b.t).coerceIn(0, 180).toFloat()
             return (b.x + (b.x - a.x) * ahead / dt) to (b.y + (b.y - a.y) * ahead / dt)
         }
     }
@@ -78,10 +79,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             gray.copyTo(old)
             Imgproc.threshold(diff, motion, 16.0, 255.0, Imgproc.THRESH_BINARY)
             val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
-            if (changed > 0.48 || Core.mean(diff).`val`[0] > 32.0) {
+            if (changed > 0.70 || Core.mean(diff).`val`[0] > 55.0) {
                 tracks.clear()
                 locked = null
-                sceneUntil = timestampMs + 300
+                sceneUntil = timestampMs + 140
             }
             sceneChanging = timestampMs < sceneUntil
             if (sceneChanging) return null
@@ -93,33 +94,36 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             Core.bitwise_and(motion, white, mask)
             // Preserve white ball candidates around established track predictions.
             for (track in tracks) {
-                if (timestampMs - track.last().t > 90) continue
+                if (timestampMs - track.last().t > 160 || !track.confirmed) continue
                 val (px, py) = track.estimate(timestampMs)
                 val cx = (px - left).toInt()
                 val cy = (py - top).toInt()
                 if (cx !in 0 until width || cy !in 0 until height) continue
-                val radius = (track.last().r * 3f + 10f * scale.toFloat()).toInt().coerceIn(6, 48)
-                val nearby = Mat.zeros(height, width, CvType.CV_8UC1)
-                try {
-                    Imgproc.circle(nearby, Point(cx.toDouble(), cy.toDouble()), radius, Scalar(255.0), -1)
-                    Core.bitwise_and(nearby, white, nearby)
-                    Core.bitwise_or(mask, nearby, mask)
-                } finally { nearby.release() }
+                val radius = (track.last().r * 2f + 7f * scale.toFloat()).toInt().coerceIn(5, 32)
+                val x0 = (cx - radius).coerceAtLeast(0)
+                val y0 = (cy - radius).coerceAtLeast(0)
+                val x1 = (cx + radius + 1).coerceAtMost(width)
+                val y1 = (cy + radius + 1).coerceAtMost(height)
+                val patch = Rect(x0, y0, x1 - x0, y1 - y0)
+                val localWhite = Mat(white, patch)
+                val localMask = Mat(mask, patch)
+                try { Core.bitwise_or(localMask, localWhite, localMask) }
+                finally { localWhite.release(); localMask.release() }
             }
             Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
             val candidates = ArrayList<Sample>()
             for (contour in contours) {
                 val area = Imgproc.contourArea(contour)
-                if (area < 3 * scale * scale || area > 700 * scale * scale) continue
+                if (area < 3 * scale * scale || area > 260 * scale * scale) continue
                 val box = Imgproc.boundingRect(contour)
                 val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height).coerceAtLeast(1)
-                if (aspect > 3.5) continue
+                if (aspect > 2.2) continue
                 val points = MatOfPoint2f(*contour.toArray())
                 try {
                     val perimeter = Imgproc.arcLength(points, true)
                     if (perimeter <= 0) continue
                     val roundness = 4 * PI * area / (perimeter * perimeter)
-                    if (roundness < 0.25) continue
+                    if (roundness < 0.38) continue
                     val center = Point()
                     val radius = FloatArray(1)
                     Imgproc.minEnclosingCircle(points, center, radius)
@@ -133,7 +137,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     val core = Mat(gray, box)
                     val contrast = try { Core.mean(core).`val`[0] - Core.mean(surround).`val`[0] }
                         finally { core.release(); surround.release() }
-                    if (contrast < 3.0) continue
+                    if (contrast < 4.0) continue
                     candidates.add(Sample(timestampMs, left + center.x.toFloat(), top + center.y.toFloat(),
                         radius[0], roundness + minOf(contrast / 80.0, 1.0)))
                 } finally { points.release() }
@@ -148,7 +152,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     private fun associate(candidates: List<Sample>, now: Long, region: Rect): BallDetectionResult? {
-        tracks.removeAll { now - it.last().t > 100 || it.misses > 2 }
+        tracks.removeAll { now - it.lastObservedAt > (if (it.confirmed) 180 else 85) || it.misses > (if (it.confirmed) 6 else 2) }
         val unused = candidates.toMutableList()
         // Give established tracks first access to nearby observations.
         val ordered = tracks.sortedWith(compareByDescending<Track> { it.confirmed }.thenByDescending { it.points.size })
@@ -156,7 +160,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val last = track.last()
             val dt = (now - last.t).coerceAtLeast(1).toDouble()
             val (px, py) = track.estimate(now)
-            val gate = (if (track.points.size < 2) 55.0 else 18.0 + 0.9 * dt) * scale
+            val gate = (if (track.points.size < 2) 42.0 else 12.0 + 0.75 * dt) * scale
             val match = unused.filter {
                 it.y >= last.y - 8 * scale && it.r >= last.r * 0.55f && it.r <= last.r * 2.5f &&
                     hypot((it.x - px).toDouble(), (it.y - py).toDouble()) <= gate
@@ -166,9 +170,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             if (match == null) { track.misses++; continue }
             unused.remove(match)
             track.misses = 0
+            track.lastObservedAt = now
             track.points.add(match)
             while (track.points.size > 6) track.points.removeAt(0)
-            track.confirmed = coherent(track.points)
+            track.confirmed = track.confirmed || coherent(track.points)
         }
         for (sample in unused.take((8 - tracks.size).coerceAtLeast(0))) {
             tracks.add(Track(mutableListOf(sample)))
@@ -180,7 +185,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         }
         val best = locked
         if (best != null && best.misses == 0) return result(best, false)
-        val gap = best?.takeIf { it.misses > 0 && now - it.last().t in 0..60 }
+        val gap = best?.takeIf { it.misses > 0 && now - it.lastObservedAt in 0..150 }
         if (gap != null) {
             val (x, y) = gap.estimate(now)
             if (region.contains(Point(x.toDouble(), y.toDouble()))) {
@@ -197,8 +202,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val first = window.first()
         val last = window.last()
         val duration = (last.t - first.t).toDouble()
-        val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.10)
-        if (duration < 20 || duration > 180 || last.y - first.y < minTravel * 0.55) return false
+        val minTravel = maxOf(6 * scale, screenHeight * roiRatio.height() * 0.035)
+        if (duration < 20 || duration > 180 || last.y - first.y < minTravel) return false
         val vx = (last.x - first.x) / duration
         val vy = (last.y - first.y) / duration
         var error = 0.0
@@ -209,7 +214,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val elapsed = (b.t - first.t).toDouble()
             error = maxOf(error, hypot(b.x - (first.x + vx * elapsed), b.y - (first.y + vy * elapsed)))
         }
-        if (last.r < first.r * 0.65f || last.r > first.r * 3.0f) return false
+        if (last.r < first.r * 0.65f || last.r > first.r * 2.5f) return false
         return error <= maxOf(5 * scale, last.r * 1.5)
     }
 
