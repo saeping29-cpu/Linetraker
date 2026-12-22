@@ -36,10 +36,9 @@ class AutoSwingAccessibilityService : AccessibilityService() {
      * 지정된 화면 좌표(x, y)에 짧은 탭(스윙) 제스처 실행
      * 중복 스윙 방지를 위해 1200ms 쿨다운 적용
      */
-    fun performSwingTap(x: Float, y: Float) {
+    fun performSwingTap(x: Float, y: Float): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSwingTimestamp < 1200L) return
-        lastSwingTimestamp = now
+        if (now - lastSwingTimestamp < 900L) return false
 
         val path = Path().apply {
             moveTo(x, y)
@@ -49,6 +48,8 @@ class AutoSwingAccessibilityService : AccessibilityService() {
             .addStroke(stroke)
             .build()
 
-        dispatchGesture(gesture, null, null)
+        val accepted = dispatchGesture(gesture, null, null)
+        if (accepted) lastSwingTimestamp = now
+        return accepted
     }
 }

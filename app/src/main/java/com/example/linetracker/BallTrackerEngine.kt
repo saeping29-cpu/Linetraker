@@ -176,13 +176,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     private fun coherent(p: List<Sample>): Boolean {
         // Require a sustained, time-consistent path before showing a ball.
-        if (p.size < 4) return false
-        val window = p.takeLast(4)
+        if (p.size < 3) return false
+        val window = p.takeLast(3)
         val first = window.first()
         val last = window.last()
         val duration = (last.t - first.t).toDouble()
-        val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.10)
-        if (duration < 30 || duration > 180 || last.y - first.y < minTravel) return false
+        val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.06)
+        if (duration < 20 || duration > 240 || last.y - first.y < minTravel) return false
         val vx = (last.x - first.x) / duration
         val vy = (last.y - first.y) / duration
         var error = 0.0
@@ -194,7 +194,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             error = maxOf(error, hypot(b.x - (first.x + vx * elapsed), b.y - (first.y + vy * elapsed)))
         }
         if (last.r < first.r * 0.65f || last.r > first.r * 3.0f) return false
-        return error <= maxOf(5 * scale, last.r * 1.5)
+        return error <= maxOf(8 * scale, last.r * 2.0)
     }
 
     private fun result(track: Track, predicted: Boolean): BallDetectionResult {
@@ -204,12 +204,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val vx = (last.x - first.x) / dt
         val vy = (last.y - first.y) / dt
         val target = screenHeight * swingTriggerYRatio
-        val time = if (vy > 0.03f) ((target - last.y) / vy).coerceIn(0f, 500f) else 0f
-        val px = last.x + vx * time
-        val margin = last.r * 1.2f
-        val strike = px in (screenWidth * strikeZoneRatio.left - margin)..(screenWidth * strikeZoneRatio.right + margin) &&
-            last.y <= screenHeight * strikeZoneRatio.bottom + last.r * 2
-        val trigger = !predicted && vy > 0.03f && last.y < target && last.y + vy * latencyOffsetMs >= target
+        val time = if (vy > 0.03f) (target - last.y) / vy else Float.POSITIVE_INFINITY
+        val px = last.x + vx * time.coerceIn(0f, 500f)
+        // Swing only while the observed, confirmed ball is inside the strike zone.
+        // The HUD and the gesture share this same condition.
+        val margin = last.r * 0.25f
+        val strike = last.x in (screenWidth * strikeZoneRatio.left + margin)..(screenWidth * strikeZoneRatio.right - margin) &&
+            last.y in (screenHeight * strikeZoneRatio.top + margin)..(screenHeight * strikeZoneRatio.bottom - margin)
+        val trigger = !predicted && strike
         return BallDetectionResult(last.x, last.y, last.r, strike, px, target, trigger, predicted)
     }
 

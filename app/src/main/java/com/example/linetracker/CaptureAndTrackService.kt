@@ -64,7 +64,9 @@ class CaptureAndTrackService : Service() {
         }
     }
     @Volatile private var isTrackingActive = true
-    @Volatile private var isAutoSwingEnabled = false
+    @Volatile private var isAutoSwingEnabled = true
+    private var lastSwingAttemptAt = 0L
+    @Volatile private var gestureDelayMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -157,10 +159,12 @@ class CaptureAndTrackService : Service() {
                 hudView.postInvalidate()
             },
             onLatencyChanged = { ms ->
+                gestureDelayMs = ms
                 visionHandler.post { trackerEngine.latencyOffsetMs = ms }
             },
             onAutoSwingToggled = { enabled ->
                 isAutoSwingEnabled = enabled
+                controlPanelView.updateSwingStatus(if (enabled) "터치: 스윙선 대기" else "터치: 자동 스윙 꺼짐")
             },
             onRecordToggle = { visionHandler.post { toggleRecording() } },
             onAdjustRegion = {
@@ -233,12 +237,23 @@ class CaptureAndTrackService : Service() {
                     controlPanelView.updateTelemetry(result)
                 }
 
-                if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
-                    Handler(Looper.getMainLooper()).post {
-                        if (isTrackingActive && isAutoSwingEnabled) AutoSwingAccessibilityService.instance?.performSwingTap(
-                            x = screenWidth * 0.80f, y = screenHeight * 0.75f
-                        )
-                    }
+                if (isAutoSwingEnabled && result?.shouldTriggerSwing == true && result.isStrikePredicted && now - lastSwingAttemptAt >= 900L) {
+                    lastSwingAttemptAt = now
+                    mainHandler.postDelayed({
+                        if (isTrackingActive && isAutoSwingEnabled) {
+                            val accessibility = AutoSwingAccessibilityService.instance
+                            val accepted = accessibility?.performSwingTap(
+                                x = screenWidth * 0.80f, y = screenHeight * 0.75f
+                            ) == true
+                            val status = when {
+                                accessibility == null -> "터치: 접근성 서비스 꺼짐"
+                                accepted -> "터치: 제스처 전달됨"
+                                else -> "터치: 제스처 거부됨"
+                            }
+                            controlPanelView.updateSwingStatus(status)
+                            android.util.Log.i("BallTracker", status)
+                        }
+                    }, gestureDelayMs)
                 }
             } finally {
                 image.close()

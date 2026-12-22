@@ -22,7 +22,8 @@ class FloatingControlPanelView(
 ) : LinearLayout(context) {
 
     private var isTracking = true
-    private var isAutoSwingEnabled = false
+    private var isAutoSwingEnabled = true
+    private var swingStatus = "터치: 대기"
     private val statusDot: TextView
     private val infoText: TextView
     private val recordButton: Button
@@ -101,9 +102,9 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // 스윙 기준 높이 슬라이더 (50% ~ 70%)
+        // 예측선 표시 높이 슬라이더 (50% ~ 70%)
         val swingLabel = TextView(context).apply {
-            text = "스윙 기준 높이: 60%"
+            text = "예측선 표시 높이: 60%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
@@ -113,7 +114,7 @@ class FloatingControlPanelView(
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 50 + p
-                    swingLabel.text = "스윙 기준 높이: $pct%"
+                    swingLabel.text = "예측선 표시 높이: $pct%"
                     onSwingYChanged(pct / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -125,14 +126,14 @@ class FloatingControlPanelView(
 
         // 터치 지연 슬라이더 (0ms ~ 150ms)
         val delayLabel = TextView(context).apply {
-            text = "터치 지연: 70ms"
+            text = "터치 지연: 0ms"
             setTextColor(Color.LTGRAY)
             textSize = 12f
             setPadding(0, 10, 0, 0)
         }
         val delaySeek = SeekBar(context).apply {
             max = 150
-            progress = 70
+            progress = 0
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     delayLabel.text = "터치 지연: ${p}ms"
@@ -147,10 +148,10 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         val autoSwingSwitch = Switch(context).apply {
-            text = "자동 스윙 (스트라이크만)"
+            text = "자동 스윙 (확정된 공이 스트라이크존 안)"
             setTextColor(Color.WHITE)
             textSize = 12f
-            isChecked = false
+            isChecked = true
             setPadding(0, 10, 0, 6)
             setOnCheckedChangeListener { _, checked ->
                 isAutoSwingEnabled = checked
@@ -217,13 +218,17 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps" }
     }
 
+    fun updateSwingStatus(status: String) {
+        post { swingStatus = status; infoText.text = infoText.text.toString().substringBefore("\n터치:") + "\n$status" }
+    }
+
     fun updateTelemetry(result: BallDetectionResult?) {
         post {
             if (result == null) {
-                infoText.text = "공: 탐색 중...\n궤적: -"
+                infoText.text = "공: 탐색 중...\n궤적: -\n$swingStatus"
             } else {
                 val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
-                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
+                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict\n$swingStatus"
             }
         }
     }
