@@ -11,7 +11,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
     private var firstNs = -1L
     private var count = 0
 
-    fun write(timeNs: Long, result: BallDetectionResult?, candidates: Int, scene: Boolean) {
+    fun write(timeNs: Long, result: BallDetectionResult?, candidates: Int, scene: Boolean, aiCandidates: Int, pitchId: Long, pitchState: String, confidence: Float, modelReady: Boolean) {
         val out = writer ?: return
         if (firstNs < 0) firstNs = timeNs
         try {
@@ -22,6 +22,8 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("candidates", candidates); put("scene_change", scene)
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
+                put("ai_candidates", aiCandidates); put("pitch_id", pitchId); put("pitch_state", pitchState)
+                put("ai_confidence", confidence.toDouble()); put("model_ready", modelReady)
                 put("predicted", result?.isPredicted ?: false)
                 put("strike_predicted", result?.isStrikePredicted ?: false)
                 put("swing_trigger", result?.shouldTriggerSwing ?: false)

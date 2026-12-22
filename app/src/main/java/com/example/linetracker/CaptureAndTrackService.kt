@@ -78,7 +78,7 @@ class CaptureAndTrackService : Service() {
         screenHeight = metrics.heightPixels
         screenDensity = metrics.densityDpi
 
-        trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
+        trackerEngine = BallTrackerEngine(this, screenWidth, screenHeight)
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
         val region = android.graphics.RectF(
             prefs.getFloat("left", 0.41f), prefs.getFloat("top", 0.30f),
@@ -164,7 +164,7 @@ class CaptureAndTrackService : Service() {
             },
             onAutoSwingToggled = { enabled ->
                 isAutoSwingEnabled = enabled
-                controlPanelView.updateSwingStatus(if (enabled) "터치: 스윙선 대기" else "터치: 자동 스윙 꺼짐")
+                controlPanelView.updateSwingStatus(if (enabled) "터치: 스트라이크존 대기" else "터치: 자동 스윙 꺼짐")
             },
             onRecordToggle = { visionHandler.post { toggleRecording() } },
             onAdjustRegion = {
@@ -305,7 +305,7 @@ class CaptureAndTrackService : Service() {
             val bytes = ByteArray(recordWidth * recordHeight * 3 / 2)
             yuv.get(0, 0, bytes)
             active.offer(bytes, now)
-            diagnostics?.write(now, detection, trackerEngine.candidateCount, trackerEngine.sceneChanging)
+            diagnostics?.write(now, detection, trackerEngine.candidateCount, trackerEngine.sceneChanging, trackerEngine.aiCandidateCount, trackerEngine.pitchId, trackerEngine.pitchState, trackerEngine.ballConfidence, trackerEngine.modelReady)
         } finally { crop.release(); resized.release(); yuv.release() }
     }
 

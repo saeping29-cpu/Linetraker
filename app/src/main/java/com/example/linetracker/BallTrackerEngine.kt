@@ -1,9 +1,9 @@
 package com.example.linetracker
 
+import android.content.Context
 import android.graphics.RectF
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
-import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.abs
 
@@ -14,7 +14,7 @@ data class BallDetectionResult(
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false
 )
 
-class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
+class BallTrackerEngine(context: Context, private val screenWidth: Int, private val screenHeight: Int) {
     var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
@@ -23,29 +23,47 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         private set
     var candidateCount = 0
         private set
+    var aiCandidateCount = 0
+        private set
+    var pitchId = 0L
+        private set
+    var pitchState = "WAIT_RELEASE"
+        private set
+    var ballConfidence = 0f
+        private set
+    val modelReady get() = classifier.ready
 
-    private data class Sample(val t: Long, val x: Float, val y: Float, val r: Float, val quality: Double)
+    private val classifier = BallPatchClassifier(context)
+    private data class Sample(val t: Long, val x: Float, val y: Float, val r: Float, val score: Float, val moving: Boolean)
     private class Track(val points: MutableList<Sample>) {
-        var misses = 0
-        var confirmed = false
         fun last() = points.last()
-        fun estimate(t: Long): Pair<Float, Float> {
+        fun estimate(now: Long): Pair<Float, Float> {
             val b = last()
             val a = points.getOrNull(points.size - 2) ?: return b.x to b.y
             val dt = (b.t - a.t).coerceAtLeast(1).toFloat()
-            val ahead = (t - b.t).coerceIn(0, 100).toFloat()
-            return (b.x + (b.x - a.x) * ahead / dt) to (b.y + (b.y - a.y) * ahead / dt)
+            val ms = (now - b.t).coerceIn(0L, 180L).toFloat()
+            return b.x + (b.x - a.x) * ms / dt to b.y + (b.y - a.y) * ms / dt
         }
     }
-    private val tracks = mutableListOf<Track>()
+    private data class Blob(val x: Float, val y: Float, val r: Float, val moving: Boolean, val quality: Float)
+    private val seeking = mutableListOf<Track>()
     private var locked: Track? = null
+    private var flightStarted = 0L
+    private var rearmAt = 0L
     private var previous: Mat? = null
+    private var older: Mat? = null
+    private var olderAt = 0L
     private var lastRegion: Rect? = null
     private var sceneUntil = 0L
     private val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
-    private val scale = (screenWidth / 960.0).coerceIn(0.5, 3.0)
+    private val scale = (screenWidth / 960f).coerceIn(0.5f, 3f)
+    private var pixels = ByteArray(0)
 
     fun processFrame(rgbaFrame: Mat, timestampMs: Long): BallDetectionResult? {
+        candidateCount = 0
+        aiCandidateCount = 0
+        ballConfidence = 0f
+        if (!classifier.ready) { pitchState = "MODEL_ERROR"; return null }
         val left = (screenWidth * roiRatio.left).toInt().coerceIn(0, screenWidth - 1)
         val top = (screenHeight * roiRatio.top).toInt().coerceIn(0, screenHeight - 1)
         val width = (screenWidth * roiRatio.width()).toInt().coerceIn(1, screenWidth - left)
@@ -55,21 +73,20 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val roi = Mat(rgbaFrame, region)
         val gray = Mat()
         val diff = Mat()
+        val longDiff = Mat()
         val motion = Mat()
         val rgb = Mat()
         val hsv = Mat()
         val white = Mat()
-        val mask = Mat()
-        val hierarchy = Mat()
-        val contours = ArrayList<MatOfPoint>()
-        candidateCount = 0
+        val split = Mat()
         try {
             Imgproc.cvtColor(roi, gray, Imgproc.COLOR_RGBA2GRAY)
-            Imgproc.GaussianBlur(gray, gray, Size(3.0, 3.0), 0.0)
             val old = previous
-            if (old == null || lastRegion != region || old.rows() != gray.rows() || old.cols() != gray.cols()) {
+            if (old == null || lastRegion != region) {
                 reset()
                 previous = gray.clone()
+                older = gray.clone()
+                olderAt = timestampMs
                 lastRegion = region
                 return null
             }
@@ -78,152 +95,219 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             Imgproc.threshold(diff, motion, 16.0, 255.0, Imgproc.THRESH_BINARY)
             val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
             if (changed > 0.48 || Core.mean(diff).`val`[0] > 32.0) {
-                tracks.clear()
-                locked = null
+                clearPitch(timestampMs + 300)
                 sceneUntil = timestampMs + 300
+                older?.let { gray.copyTo(it) }
+                olderAt = timestampMs
             }
             sceneChanging = timestampMs < sceneUntil
-            if (sceneChanging) return null
-
+            if (sceneChanging) { pitchState = "SCENE_CHANGE"; return null }
+            // Compare also with an older frame: small early balls often barely move frame to frame.
+            older?.let {
+                Core.absdiff(gray, it, longDiff)
+                Core.max(diff, longDiff, diff)
+                if (timestampMs - olderAt >= 100) { gray.copyTo(it); olderAt = timestampMs }
+            }
+            Imgproc.threshold(diff, motion, 9.0, 255.0, Imgproc.THRESH_BINARY)
             Imgproc.dilate(motion, motion, kernel)
+
+            if (locked != null && (timestampMs - flightStarted > 1600L ||
+                        timestampMs - locked!!.last().t > 180L)) {
+                clearPitch(maxOf(timestampMs + 180L, flightStarted + 1100L))
+            }
+            if (timestampMs < rearmAt) { pitchState = "REARM"; return null }
+            pitchState = if (locked == null) "WAIT_RELEASE" else "FLIGHT"
+
             Imgproc.cvtColor(roi, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-            Core.inRange(hsv, Scalar(0.0, 0.0, 155.0), Scalar(180.0, 105.0, 255.0), white)
-            Core.bitwise_and(motion, white, mask)
-            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-            val candidates = ArrayList<Sample>()
-            for (contour in contours) {
-                val area = Imgproc.contourArea(contour)
-                if (area < 3 * scale * scale || area > 700 * scale * scale) continue
-                val box = Imgproc.boundingRect(contour)
-                val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height).coerceAtLeast(1)
-                if (aspect > 3.5) continue
-                val points = MatOfPoint2f(*contour.toArray())
-                try {
-                    val perimeter = Imgproc.arcLength(points, true)
-                    if (perimeter <= 0) continue
-                    val roundness = 4 * PI * area / (perimeter * perimeter)
-                    if (roundness < 0.25) continue
-                    val center = Point()
-                    val radius = FloatArray(1)
-                    Imgproc.minEnclosingCircle(points, center, radius)
-                    // Compare the candidate with its immediate surroundings to reject uniform uniforms.
-                    val pad = maxOf(2, (radius[0] * 1.5f).toInt())
-                    val x0 = (box.x - pad).coerceAtLeast(0)
-                    val y0 = (box.y - pad).coerceAtLeast(0)
-                    val x1 = (box.x + box.width + pad).coerceAtMost(width)
-                    val y1 = (box.y + box.height + pad).coerceAtMost(height)
-                    val surround = Mat(gray, Rect(x0, y0, x1 - x0, y1 - y0))
-                    val core = Mat(gray, box)
-                    val contrast = try { Core.mean(core).`val`[0] - Core.mean(surround).`val`[0] }
-                        finally { core.release(); surround.release() }
-                    if (contrast < 3.0) continue
-                    candidates.add(Sample(timestampMs, left + center.x.toFloat(), top + center.y.toFloat(),
-                        radius[0], roundness + minOf(contrast / 80.0, 1.0)))
-                } finally { points.release() }
+            Core.inRange(hsv, Scalar(0.0, 0.0, 145.0), Scalar(180.0, 105.0, 255.0), white)
+            val blobs = ArrayList<Blob>()
+            // Full bright components preserve the true ball shape; motion-only components
+            // provide a second chance when the ball overlaps the pitcher.
+            collect(white, gray, motion, region, timestampMs, blobs)
+            if (locked != null) {
+                Core.bitwise_and(motion, white, split)
+                collect(split, gray, motion, region, timestampMs, blobs)
             }
-            candidateCount = candidates.size
-            return associate(candidates.sortedByDescending { it.quality }.take(24), timestampMs, region)
+            candidateCount = blobs.size
+            if (pixels.size != width * height * 4) pixels = ByteArray(width * height * 4)
+            val count = roi.get(0, 0, pixels)
+            if (count != pixels.size) {
+                val row = ByteArray(width * 4)
+                for (yy in 0 until height) {
+                    if (roi.get(yy, 0, row) != row.size) return null
+                    row.copyInto(pixels, yy * row.size)
+                }
+            }
+            val candidates = ArrayList<Sample>()
+            val current = locked
+            val sorted = if (current == null) blobs.sortedByDescending { it.quality } else {
+                val (px, py) = current.estimate(timestampMs)
+                blobs.sortedBy { hypot((it.x - px).toDouble(), (it.y - py).toDouble()) }
+            }
+            for (b in sorted.take(if (current == null) 16 else 24)) {
+                val confidence = classifier.score(pixels, width, height, b.x - left, b.y - top, b.r)
+                if (confidence < if (current == null) 0.55f else 0.50f) continue
+                candidates.add(Sample(timestampMs, b.x, b.y, b.r, confidence, b.moving))
+            }
+            aiCandidateCount = candidates.size
+            return associate(candidates, timestampMs)
         } finally {
-            contours.forEach { it.release() }
-            roi.release(); gray.release(); diff.release(); motion.release(); rgb.release()
-            hsv.release(); white.release(); mask.release(); hierarchy.release()
+            roi.release(); gray.release(); diff.release(); longDiff.release(); motion.release()
+            rgb.release(); hsv.release(); white.release(); split.release()
         }
     }
 
-    private fun associate(candidates: List<Sample>, now: Long, region: Rect): BallDetectionResult? {
-        tracks.removeAll { now - it.last().t > 100 || it.misses > 2 }
+    // Start tracks only in the release band ABOVE the strike zone, not on the torso.
+    private fun inReleaseBand(x: Float, y: Float, r: Float): Boolean {
+        val zw = screenWidth * strikeZoneRatio.width()
+        val zh = screenHeight * strikeZoneRatio.height()
+        val zt = screenHeight * strikeZoneRatio.top
+        val zc = screenWidth * strikeZoneRatio.centerX()
+        return abs(x - zc) <= zw * 0.78f &&
+            y in (zt - zh * 0.75f)..(zt - zh * 0.10f) && r <= zw * 0.075f
+    }
+
+    private fun collect(mask: Mat, gray: Mat, motion: Mat, region: Rect, now: Long, blobs: MutableList<Blob>) {
+        val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        try {
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            for (contour in contours) {
+                val box = Imgproc.boundingRect(contour)
+                val maxDim = maxOf(box.width, box.height)
+                val minDim = minOf(box.width, box.height)
+                if (box.area() < maxOf(3.0, 0.8 * scale * scale) || maxDim > 90 * scale ||
+                    maxDim.toFloat() / minDim.coerceAtLeast(1) > 5f) continue
+                val x = region.x + box.x + (box.width - 1) * 0.5f
+                val y = region.y + box.y + (box.height - 1) * 0.5f
+                val r = (hypot(box.width.toDouble(), box.height.toDouble()) * 0.43).toFloat().coerceAtLeast(2f)
+                val lock = locked
+                if (lock == null) {
+                    if (!inReleaseBand(x, y, r)) continue
+                } else if (!nearTrack(lock, x, y, r, now)) continue
+                if (blobs.any { hypot((it.x - x).toDouble(), (it.y - y).toDouble()) < maxOf(2f, r * 0.4f) && abs(it.r-r) < r * 0.4f }) continue
+                val patch = Mat(gray, box)
+                val movingPatch = Mat(motion, box)
+                val pad = maxOf(2, r.toInt())
+                val x0 = (box.x-pad).coerceAtLeast(0); val y0 = (box.y-pad).coerceAtLeast(0)
+                val x1 = (box.x+box.width+pad).coerceAtMost(region.width)
+                val y1 = (box.y+box.height+pad).coerceAtMost(region.height)
+                val surround = Mat(gray, Rect(x0,y0,x1-x0,y1-y0))
+                val brightness: Double
+                val contrast: Double
+                val moved: Boolean
+                try {
+                    brightness = Core.mean(patch).`val`[0]
+                    contrast = brightness - Core.mean(surround).`val`[0]
+                    moved = Core.countNonZero(movingPatch) >= maxOf(1.0, box.area() * 0.06)
+                } finally { patch.release(); movingPatch.release(); surround.release() }
+                // Launch must be a small isolated bright object, not a white uniform edge.
+                if (lock == null && (contrast < 12.0 || brightness < 145.0)) continue
+                if (lock == null && !moved && seeking.none { nearTrack(it,x,y,r,now) }) continue
+                if (lock != null && contrast < 1.5) continue
+                blobs.add(Blob(x,y,r,moved,(contrast / 100.0 + if (moved) 0.5 else 0.0).toFloat()))
+            }
+        } finally { contours.forEach { it.release() }; hierarchy.release() }
+    }
+
+    private fun nearTrack(track: Track, x: Float, y: Float, r: Float, now: Long): Boolean {
+        val last = track.last()
+        val dt = (now - last.t).coerceAtLeast(1L)
+        if (r < last.r * 0.42f || r > last.r * 3.0f) return false
+        val (px,py) = track.estimate(now)
+        val gate = maxOf(8f * scale, last.r * 2.8f) + dt * 0.45f * scale
+        return hypot((x-px).toDouble(),(y-py).toDouble()) <= gate
+    }
+
+    private fun match(track: Track, candidates: List<Sample>, now: Long): Sample? {
+        val (px,py) = track.estimate(now)
+        return candidates.filter { nearTrack(track,it.x,it.y,it.r,now) }.minByOrNull {
+            hypot((it.x-px).toDouble(),(it.y-py).toDouble()) / maxOf(3f,track.last().r) -
+                it.score * 2.0 + abs(kotlin.math.ln((it.r / track.last().r).toDouble())) * 0.7
+        }
+    }
+    private fun add(track: Track, sample: Sample) {
+        track.points.add(sample)
+        while (track.points.size > 8) track.points.removeAt(0)
+    }
+
+    private fun associate(candidates: List<Sample>, now: Long): BallDetectionResult? {
+        locked?.let { track ->
+            val next = match(track,candidates,now)
+            if (next != null) {
+                add(track,next)
+                ballConfidence = next.score
+                return result(track)
+            }
+            // Preserve identity when briefly obscured, but never swing on extrapolation.
+            if (now - track.last().t <= 100L) {
+                val (x,y) = track.estimate(now)
+                ballConfidence = track.last().score
+                return BallDetectionResult(x,y,track.last().r,false,x,y,false,true)
+            }
+            return null
+        }
+        seeking.removeAll { now-it.last().t > 140L }
         val unused = candidates.toMutableList()
-        // Give established tracks first access to nearby observations.
-        val ordered = tracks.sortedWith(compareByDescending<Track> { it.confirmed }.thenByDescending { it.points.size })
-        for (track in ordered) {
-            val last = track.last()
-            val dt = (now - last.t).coerceAtLeast(1).toDouble()
-            val (px, py) = track.estimate(now)
-            val gate = (if (track.points.size < 2) 55.0 else 18.0 + 0.9 * dt) * scale
-            val match = unused.filter {
-                it.y >= last.y - 8 * scale && it.r >= last.r * 0.55f && it.r <= last.r * 2.5f &&
-                    hypot((it.x - px).toDouble(), (it.y - py).toDouble()) <= gate
-            }.minByOrNull {
-                hypot((it.x - px).toDouble(), (it.y - py).toDouble()) - 2 * it.quality
-            }
-            if (match == null) { track.misses++; continue }
-            unused.remove(match)
-            track.misses = 0
-            track.points.add(match)
-            while (track.points.size > 6) track.points.removeAt(0)
-            track.confirmed = coherent(track.points)
-        }
-        for (sample in unused.take((8 - tracks.size).coerceAtLeast(0))) {
-            tracks.add(Track(mutableListOf(sample)))
-        }
-        if (locked !in tracks || locked?.confirmed != true) locked = null
-        if (locked == null) {
-            locked = tracks.filter { it.confirmed && it.misses == 0 }
-                .maxByOrNull { it.points.size * 3.0 + it.points.last().quality }
-        }
-        val best = locked
-        if (best != null && best.misses == 0) return result(best, false)
-        val gap = best?.takeIf { it.misses > 0 && now - it.last().t in 0..60 }
-        if (gap != null) {
-            val (x, y) = gap.estimate(now)
-            if (region.contains(Point(x.toDouble(), y.toDouble()))) {
-                return BallDetectionResult(x, y, gap.last().r, false, x, y, false, true)
+        for (track in seeking.sortedByDescending { it.points.size }) {
+            val next = match(track,unused,now) ?: continue
+            unused.remove(next)
+            add(track,next)
+            val first = track.points.first()
+            val elapsed = next.t-first.t
+            val distance = hypot((next.x-first.x).toDouble(),(next.y-first.y).toDouble())
+            val growth = next.r > first.r * 1.05f
+            // Two separate observations of an isolated AI-verified object in the release band.
+            // Allow early horizontal/upward flight, rather than demanding a large downward jump.
+            if (track.points.size >= 2 && elapsed in 15L..160L &&
+                track.points.any { it.moving } &&
+                (distance >= 0.6f * scale || growth) && next.r >= first.r * 0.65f) {
+                locked = track
+                flightStarted = first.t
+                pitchId++
+                pitchState = "FLIGHT"
+                seeking.clear()
+                ballConfidence = next.score
+                return result(track)
             }
         }
+        for (sample in unused.filter { it.moving }.sortedByDescending { it.score }.take((6-seeking.size).coerceAtLeast(0))) {
+            seeking.add(Track(mutableListOf(sample)))
+        }
+        if (seeking.isNotEmpty()) pitchState = "VERIFY_RELEASE"
         return null
     }
 
-    private fun coherent(p: List<Sample>): Boolean {
-        // Require a sustained, time-consistent path before showing a ball.
-        if (p.size < 3) return false
-        val window = p.takeLast(3)
-        val first = window.first()
-        val last = window.last()
-        val duration = (last.t - first.t).toDouble()
-        val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.06)
-        if (duration < 20 || duration > 240 || last.y - first.y < minTravel) return false
-        val vx = (last.x - first.x) / duration
-        val vy = (last.y - first.y) / duration
-        var error = 0.0
-        for (i in 1 until window.size) {
-            val a = window[i - 1]
-            val b = window[i]
-            if (b.t <= a.t || b.y < a.y - 2 * scale) return false
-            val elapsed = (b.t - first.t).toDouble()
-            error = maxOf(error, hypot(b.x - (first.x + vx * elapsed), b.y - (first.y + vy * elapsed)))
-        }
-        if (last.r < first.r * 0.65f || last.r > first.r * 3.0f) return false
-        return error <= maxOf(8 * scale, last.r * 2.0)
-    }
-
-    private fun result(track: Track, predicted: Boolean): BallDetectionResult {
+    private fun result(track: Track): BallDetectionResult {
         val first = track.points.first()
         val last = track.last()
-        val dt = (last.t - first.t).coerceAtLeast(1).toFloat()
-        val vx = (last.x - first.x) / dt
-        val vy = (last.y - first.y) / dt
-        val target = screenHeight * swingTriggerYRatio
-        val time = if (vy > 0.03f) (target - last.y) / vy else Float.POSITIVE_INFINITY
-        val px = last.x + vx * time.coerceIn(0f, 500f)
-        // Swing only while the observed, confirmed ball is inside the strike zone.
-        // The HUD and the gesture share this same condition.
-        val margin = last.r * 0.25f
-        val strike = last.x in (screenWidth * strikeZoneRatio.left + margin)..(screenWidth * strikeZoneRatio.right - margin) &&
-            last.y in (screenHeight * strikeZoneRatio.top + margin)..(screenHeight * strikeZoneRatio.bottom - margin)
-        val trigger = !predicted && strike
-        return BallDetectionResult(last.x, last.y, last.r, strike, px, target, trigger, predicted)
+        val dt = (last.t-first.t).coerceAtLeast(1L).toFloat()
+        val vx = (last.x-first.x)/dt
+        val vy = (last.y-first.y)/dt
+        val target = screenHeight*swingTriggerYRatio
+        val time = if (vy>0.03f) ((target-last.y)/vy).coerceIn(0f,500f) else 0f
+        val px = last.x+vx*time
+        val margin = last.r*0.25f
+        val strike = last.x in (screenWidth*strikeZoneRatio.left+margin)..(screenWidth*strikeZoneRatio.right-margin) &&
+            last.y in (screenHeight*strikeZoneRatio.top+margin)..(screenHeight*strikeZoneRatio.bottom-margin)
+        return BallDetectionResult(last.x,last.y,last.r,strike,px,target,strike,false)
     }
 
-    fun reset() {
-        tracks.clear()
+    private fun clearPitch(until: Long) {
+        seeking.clear()
         locked = null
-        previous?.release()
-        previous = null
+        flightStarted = 0L
+        rearmAt = until
+    }
+    fun reset() {
+        clearPitch(0L)
+        previous?.release(); previous = null
+        older?.release(); older = null
         lastRegion = null
         sceneChanging = false
-        sceneUntil = 0
-        candidateCount = 0
+        sceneUntil = 0L
+        pitchState = "WAIT_RELEASE"
     }
     fun close() { reset(); kernel.release() }
 }
