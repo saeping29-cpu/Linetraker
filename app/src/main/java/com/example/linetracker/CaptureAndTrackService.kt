@@ -66,6 +66,7 @@ class CaptureAndTrackService : Service() {
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = true
     private var lastSwingAttemptAt = 0L
+    @Volatile private var gestureDelayMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -158,6 +159,7 @@ class CaptureAndTrackService : Service() {
                 hudView.postInvalidate()
             },
             onLatencyChanged = { ms ->
+                gestureDelayMs = ms
                 visionHandler.post { trackerEngine.latencyOffsetMs = ms }
             },
             onAutoSwingToggled = { enabled ->
@@ -237,7 +239,7 @@ class CaptureAndTrackService : Service() {
 
                 if (isAutoSwingEnabled && result?.shouldTriggerSwing == true && result.isStrikePredicted && now - lastSwingAttemptAt >= 900L) {
                     lastSwingAttemptAt = now
-                    mainHandler.post {
+                    mainHandler.postDelayed({
                         if (isTrackingActive && isAutoSwingEnabled) {
                             val accessibility = AutoSwingAccessibilityService.instance
                             val accepted = accessibility?.performSwingTap(
@@ -251,7 +253,7 @@ class CaptureAndTrackService : Service() {
                             controlPanelView.updateSwingStatus(status)
                             android.util.Log.i("BallTracker", status)
                         }
-                    }
+                    }, gestureDelayMs)
                 }
             } finally {
                 image.close()
