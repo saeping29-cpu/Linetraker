@@ -22,7 +22,8 @@ class FloatingControlPanelView(
 ) : LinearLayout(context) {
 
     private var isTracking = true
-    private var isAutoSwingEnabled = false
+    private var isAutoSwingEnabled = true
+    private var swingStatus = "터치: 대기"
     private val statusDot: TextView
     private val infoText: TextView
     private val recordButton: Button
@@ -147,10 +148,10 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         val autoSwingSwitch = Switch(context).apply {
-            text = "자동 스윙 (스트라이크만)"
+            text = "자동 스윙 (시험: 볼 포함)"
             setTextColor(Color.WHITE)
             textSize = 12f
-            isChecked = false
+            isChecked = true
             setPadding(0, 10, 0, 6)
             setOnCheckedChangeListener { _, checked ->
                 isAutoSwingEnabled = checked
@@ -217,13 +218,17 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps" }
     }
 
+    fun updateSwingStatus(status: String) {
+        post { swingStatus = status; infoText.text = infoText.text.toString().substringBefore("\n터치:") + "\n$status" }
+    }
+
     fun updateTelemetry(result: BallDetectionResult?) {
         post {
             if (result == null) {
-                infoText.text = "공: 탐색 중...\n궤적: -"
+                infoText.text = "공: 탐색 중...\n궤적: -\n$swingStatus"
             } else {
                 val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
-                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
+                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict\n$swingStatus"
             }
         }
     }
