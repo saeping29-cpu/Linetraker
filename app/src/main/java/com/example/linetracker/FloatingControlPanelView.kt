@@ -102,9 +102,9 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // 스윙 기준 높이 슬라이더 (50% ~ 70%)
+        // 예측선 표시 높이 슬라이더 (50% ~ 70%)
         val swingLabel = TextView(context).apply {
-            text = "스윙 기준 높이: 60%"
+            text = "예측선 표시 높이: 60%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
@@ -114,7 +114,7 @@ class FloatingControlPanelView(
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 50 + p
-                    swingLabel.text = "스윙 기준 높이: $pct%"
+                    swingLabel.text = "예측선 표시 높이: $pct%"
                     onSwingYChanged(pct / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
