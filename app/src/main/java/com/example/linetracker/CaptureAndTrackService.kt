@@ -235,7 +235,7 @@ class CaptureAndTrackService : Service() {
                     controlPanelView.updateTelemetry(result)
                 }
 
-                if (isAutoSwingEnabled && result?.shouldTriggerSwing == true && now - lastSwingAttemptAt >= 900L) {
+                if (isAutoSwingEnabled && result?.shouldTriggerSwing == true && result.isStrikePredicted && now - lastSwingAttemptAt >= 900L) {
                     lastSwingAttemptAt = now
                     mainHandler.post {
                         if (isTrackingActive && isAutoSwingEnabled) {
