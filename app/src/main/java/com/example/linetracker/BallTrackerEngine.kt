@@ -28,6 +28,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private class Track(val points: MutableList<Sample>) {
         var misses = 0
         var confirmed = false
+        var swung = false
         fun last() = points.last()
         fun estimate(t: Long): Pair<Float, Float> {
             val b = last()
@@ -90,6 +91,21 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
             Core.inRange(hsv, Scalar(0.0, 0.0, 155.0), Scalar(180.0, 105.0, 255.0), white)
             Core.bitwise_and(motion, white, mask)
+            // Preserve white ball candidates around established track predictions.
+            for (track in tracks) {
+                if (timestampMs - track.last().t > 90) continue
+                val (px, py) = track.estimate(timestampMs)
+                val cx = (px - left).toInt()
+                val cy = (py - top).toInt()
+                if (cx !in 0 until width || cy !in 0 until height) continue
+                val radius = (track.last().r * 3f + 10f * scale.toFloat()).toInt().coerceIn(6, 48)
+                val nearby = Mat.zeros(height, width, CvType.CV_8UC1)
+                try {
+                    Imgproc.circle(nearby, Point(cx.toDouble(), cy.toDouble()), radius, Scalar(255.0), -1)
+                    Core.bitwise_and(nearby, white, nearby)
+                    Core.bitwise_or(mask, nearby, mask)
+                } finally { nearby.release() }
+            }
             Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
             val candidates = ArrayList<Sample>()
             for (contour in contours) {
@@ -176,13 +192,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     private fun coherent(p: List<Sample>): Boolean {
         // Require a sustained, time-consistent path before showing a ball.
-        if (p.size < 4) return false
+        if (p.size < 3) return false
         val window = p.takeLast(4)
         val first = window.first()
         val last = window.last()
         val duration = (last.t - first.t).toDouble()
         val minTravel = maxOf(8 * scale, screenHeight * roiRatio.height() * 0.10)
-        if (duration < 30 || duration > 180 || last.y - first.y < minTravel) return false
+        if (duration < 20 || duration > 180 || last.y - first.y < minTravel * 0.55) return false
         val vx = (last.x - first.x) / duration
         val vy = (last.y - first.y) / duration
         var error = 0.0
@@ -203,14 +219,26 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val dt = (last.t - first.t).coerceAtLeast(1).toFloat()
         val vx = (last.x - first.x) / dt
         val vy = (last.y - first.y) / dt
-        val target = screenHeight * swingTriggerYRatio
-        val time = if (vy > 0.03f) ((target - last.y) / vy).coerceIn(0f, 500f) else 0f
-        val px = last.x + vx * time
-        val margin = last.r * 1.2f
-        val strike = px in (screenWidth * strikeZoneRatio.left - margin)..(screenWidth * strikeZoneRatio.right + margin) &&
-            last.y <= screenHeight * strikeZoneRatio.bottom + last.r * 2
-        val trigger = !predicted && vy > 0.03f && last.y < target && last.y + vy * latencyOffsetMs >= target
-        return BallDetectionResult(last.x, last.y, last.r, strike, px, target, trigger, predicted)
+        val zoneLeft = screenWidth * strikeZoneRatio.left
+        val zoneRight = screenWidth * strikeZoneRatio.right
+        val zoneTop = screenHeight * strikeZoneRatio.top
+        val zoneBottom = screenHeight * strikeZoneRatio.bottom
+        val margin = last.r * 0.6f
+        val aheadMs = latencyOffsetMs.coerceIn(0L, 120L).toFloat()
+        val futureX = last.x + vx * aheadMs
+        val futureY = last.y + vy * aheadMs
+        val currentInside = last.x + margin >= zoneLeft && last.x - margin <= zoneRight &&
+            last.y + margin >= zoneTop && last.y - margin <= zoneBottom
+        val futureInside = futureX + margin >= zoneLeft && futureX - margin <= zoneRight &&
+            futureY + margin >= zoneTop && futureY - margin <= zoneBottom
+        val crossing = vy > 0.03f && last.y <= zoneBottom + margin &&
+            futureY >= zoneTop - margin && futureX + margin >= zoneLeft &&
+            futureX - margin <= zoneRight
+        val strike = currentInside || futureInside || crossing
+        val trigger = !predicted && !track.swung && strike &&
+            (currentInside || (crossing && futureY >= zoneTop))
+        if (trigger) track.swung = true
+        return BallDetectionResult(last.x, last.y, last.r, strike, futureX, futureY, trigger, predicted)
     }
 
     fun reset() {
