@@ -147,26 +147,26 @@ class CaptureAndTrackService : Service() {
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
-        val oldDefault = android.graphics.RectF(0.41f, 0.30f, 0.59f, 0.75f)
-        val newDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
+        val originalDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
+        val changedDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
         val hasSavedRegion = prefs.contains("left") && prefs.contains("top") &&
             prefs.contains("right") && prefs.contains("bottom")
         val savedRegion = android.graphics.RectF(
-            prefs.getFloat("left", oldDefault.left), prefs.getFloat("top", oldDefault.top),
-            prefs.getFloat("right", oldDefault.right), prefs.getFloat("bottom", oldDefault.bottom)
+            prefs.getFloat("left", originalDefault.left), prefs.getFloat("top", originalDefault.top),
+            prefs.getFloat("right", originalDefault.right), prefs.getFloat("bottom", originalDefault.bottom)
         )
-        // Only migrate complete historical defaults. Preserve calibrated regions.
+        // Restore only the complete default written by the previous revision.
+        // Preserve all other saved calibrations.
         fun matches(a: android.graphics.RectF, b: android.graphics.RectF): Boolean =
             kotlin.math.abs(a.left - b.left) < 0.002f &&
                 kotlin.math.abs(a.top - b.top) < 0.002f &&
                 kotlin.math.abs(a.right - b.right) < 0.002f &&
                 kotlin.math.abs(a.bottom - b.bottom) < 0.002f
-        val priorDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
-        val migrate = hasSavedRegion && (matches(savedRegion, oldDefault) || matches(savedRegion, priorDefault))
-        val region = if (!hasSavedRegion || migrate) newDefault else savedRegion
-        if (migrate) prefs.edit()
-            .putFloat("left", newDefault.left).putFloat("top", newDefault.top)
-            .putFloat("right", newDefault.right).putFloat("bottom", newDefault.bottom).apply()
+        val restore = hasSavedRegion && matches(savedRegion, changedDefault)
+        val region = if (!hasSavedRegion || restore) originalDefault else savedRegion
+        if (restore) prefs.edit()
+            .putFloat("left", originalDefault.left).putFloat("top", originalDefault.top)
+            .putFloat("right", originalDefault.right).putFloat("bottom", originalDefault.bottom).apply()
         if (region.left >= 0 && region.top >= 0 && region.right <= 1 && region.bottom <= 1 &&
             region.width() >= 0.05f && region.height() >= 0.05f) trackerEngine.roiRatio = region
 
