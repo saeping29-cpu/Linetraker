@@ -27,6 +27,71 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CaptureAndTrackService : Service() {
 
+    private enum class CameraState { STANDBY, ZONE_UI_VISIBLE, PITCH_WINDOW }
+
+    // Accessed only on the vision thread.
+    private var state = CameraState.STANDBY
+    private var zoneVisibleSinceMs = -1L
+    private var armedForPitch = false
+    private var pitchStartedMs = 0L
+    private var pitchLatchUntilMs = 0L
+    private var cooldownUntilMs = 0L
+    private val postSwingCooldownMs = 700L
+
+    private data class CameraDecision(
+        val started: Boolean = false,
+        val ended: Boolean = false,
+        val cut: Boolean = false
+    )
+
+    private fun resetCamera() {
+        state = CameraState.STANDBY
+        zoneVisibleSinceMs = -1L
+        armedForPitch = false
+        pitchStartedMs = 0L
+        pitchLatchUntilMs = 0L
+        cooldownUntilMs = 0L
+        battingScreenDetector.reset()
+    }
+
+    private fun updateCamera(now: Long, cells: Int, changed: Int): CameraDecision {
+        if (state == CameraState.PITCH_WINDOW) {
+            val elapsed = now - pitchStartedMs
+            val cut = elapsed >= 120L && changed >= 45
+            if (cut || elapsed >= 680L) {
+                state = CameraState.STANDBY
+                armedForPitch = false
+                zoneVisibleSinceMs = -1L
+                pitchLatchUntilMs = 0L
+                cooldownUntilMs = now + postSwingCooldownMs
+                return CameraDecision(ended = true, cut = cut)
+            }
+            // No UI-color transitions are accepted during the latch or the
+            // remainder of the pitch window.
+            if (now < pitchLatchUntilMs) return CameraDecision()
+            return CameraDecision()
+        }
+        if (now < cooldownUntilMs) return CameraDecision()
+        if (state == CameraState.ZONE_UI_VISIBLE && armedForPitch && cells <= 2) {
+            state = CameraState.PITCH_WINDOW
+            pitchStartedMs = now
+            pitchLatchUntilMs = now + 500L
+            armedForPitch = false
+            zoneVisibleSinceMs = -1L
+            return CameraDecision(started = true)
+        }
+        if (cells >= 5) {
+            if (zoneVisibleSinceMs < 0L) zoneVisibleSinceMs = now
+            state = CameraState.ZONE_UI_VISIBLE
+            if (now - zoneVisibleSinceMs >= 180L) armedForPitch = true
+        } else if (!armedForPitch || cells <= 2) {
+            state = CameraState.STANDBY
+            zoneVisibleSinceMs = -1L
+            armedForPitch = false
+        }
+        return CameraDecision()
+    }
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -53,9 +118,8 @@ class CaptureAndTrackService : Service() {
     private var fpsStart = 0L
     private var frameCount = 0
     private var lastUi = 0L
-    @Volatile private var cameraState = "SCREEN_WAIT"
+    @Volatile private var cameraState = "STANDBY"
     @Volatile private var pitchWindowActive = false
-    @Volatile private var pitchWindowUntilMs = 0L
     @Volatile private var pitchGeneration = 0L
     private val pendingHud = AtomicBoolean(false)
     private val latestHud = AtomicReference<Pair<BallDetectionResult?, Boolean>?>(null)
@@ -84,23 +148,25 @@ class CaptureAndTrackService : Service() {
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
         val oldDefault = android.graphics.RectF(0.41f, 0.30f, 0.59f, 0.75f)
-        val newDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
+        val newDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
         val hasSavedRegion = prefs.contains("left") && prefs.contains("top") &&
             prefs.contains("right") && prefs.contains("bottom")
         val savedRegion = android.graphics.RectF(
             prefs.getFloat("left", oldDefault.left), prefs.getFloat("top", oldDefault.top),
             prefs.getFloat("right", oldDefault.right), prefs.getFloat("bottom", oldDefault.bottom)
         )
-        // Migrate only the old untouched default; preserve user-calibrated regions.
-        val hadOldVerticalDefault = kotlin.math.abs(savedRegion.top - oldDefault.top) < 0.002f &&
-            kotlin.math.abs(savedRegion.bottom - oldDefault.bottom) < 0.002f
-        val region = when {
-            !hasSavedRegion -> newDefault
-            hadOldVerticalDefault -> android.graphics.RectF(savedRegion.left, newDefault.top, savedRegion.right, newDefault.bottom)
-            else -> savedRegion
-        }
-        if (hasSavedRegion && hadOldVerticalDefault) prefs.edit()
-            .putFloat("top", newDefault.top).putFloat("bottom", newDefault.bottom).apply()
+        // Only migrate complete historical defaults. Preserve calibrated regions.
+        fun matches(a: android.graphics.RectF, b: android.graphics.RectF): Boolean =
+            kotlin.math.abs(a.left - b.left) < 0.002f &&
+                kotlin.math.abs(a.top - b.top) < 0.002f &&
+                kotlin.math.abs(a.right - b.right) < 0.002f &&
+                kotlin.math.abs(a.bottom - b.bottom) < 0.002f
+        val priorDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
+        val migrate = hasSavedRegion && (matches(savedRegion, oldDefault) || matches(savedRegion, priorDefault))
+        val region = if (!hasSavedRegion || migrate) newDefault else savedRegion
+        if (migrate) prefs.edit()
+            .putFloat("left", newDefault.left).putFloat("top", newDefault.top)
+            .putFloat("right", newDefault.right).putFloat("bottom", newDefault.bottom).apply()
         if (region.left >= 0 && region.top >= 0 && region.right <= 1 && region.bottom <= 1 &&
             region.width() >= 0.05f && region.height() >= 0.05f) trackerEngine.roiRatio = region
 
@@ -130,6 +196,8 @@ class CaptureAndTrackService : Service() {
     private fun setupOverlayHud() {
         hudView = BallOverlayHudView(this)
         hudView.roiRatio = android.graphics.RectF(trackerEngine.roiRatio)
+        hudView.strikeZoneRatio = android.graphics.RectF(trackerEngine.strikeZoneRatio)
+        hudView.swingTriggerYRatio = trackerEngine.swingTriggerYRatio
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -165,7 +233,12 @@ class CaptureAndTrackService : Service() {
             layoutParams = panelParams,
             onToggleTracking = { active ->
                 isTrackingActive = false
-                visionHandler.post { trackerEngine.reset() }
+                visionHandler.post {
+                    resetCamera()
+                    pitchGeneration++
+                    trackerEngine.reset()
+                }
+                latestHud.set(null)
                 hudView.updateDetection(null)
                 hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
                 isTrackingActive = active
@@ -225,19 +298,15 @@ class CaptureAndTrackService : Service() {
 
                 val now = SystemClock.elapsedRealtime()
                 val scene = battingScreenDetector.observe(image, now)
-                val pitchWindowActive = scene.pitchWindowActive
-                if (scene.cut) {
-                    trackerEngine.reset()
-                    pitchWindowUntilMs = 0L
-                    pitchGeneration++
-                }
-                if (scene.pitchWindowStarted) {
+                val decision = updateCamera(now, scene.coloredCells, scene.changed)
+                val active = state == CameraState.PITCH_WINDOW
+                if (decision.started) {
                     trackerEngine.beginPitch()
-                    pitchWindowUntilMs = now + 1_850L
                     pitchGeneration++
                 }
-                this@CaptureAndTrackService.pitchWindowActive = pitchWindowActive
-                cameraState = scene.cameraState
+                if (decision.ended) pitchGeneration++
+                pitchWindowActive = active
+                cameraState = state.name
 
                 val plane = image.planes[0]
                 val buffer = plane.buffer
@@ -249,13 +318,12 @@ class CaptureAndTrackService : Service() {
                 val rgbaMat = Mat(screenHeight, paddedWidth, CvType.CV_8UC4, buffer)
 
                 val result = try {
-                    val detection = if (pitchWindowActive) {
-                        trackerEngine.processFrame(rgbaMat, now, allowSwing = pitchWindowActive && isAutoSwingEnabled)
-                    } else {
-                        trackerEngine.setExternalStatus(cameraState)
-                        null
-                    }
-                    recordFrame(rgbaMat, detection, scene.zoneUiVisible, scene.coloredCells, scene.changed)
+                    val detection = trackerEngine.processFrame(
+                        rgbaMat, now, allowSwing = active && isAutoSwingEnabled,
+                        trackingEnabled = active, externalStatus = cameraState,
+                        sceneChange = decision.cut
+                    )
+                    recordFrame(rgbaMat, detection, scene.coloredCells >= 5, scene.coloredCells, scene.changed)
                     detection
                 } finally { rgbaMat.release() }
                 frameCount++
@@ -265,7 +333,7 @@ class CaptureAndTrackService : Service() {
                     frameCount = 0
                     fpsStart = now
                 }
-                latestHud.set(result to (!pitchWindowActive))
+                latestHud.set(result to (!active))
                 if (pendingHud.compareAndSet(false, true)) mainHandler.post(renderHud)
                 if (now - lastUi >= 100) {
                     lastUi = now
@@ -274,10 +342,10 @@ class CaptureAndTrackService : Service() {
 
                 if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
                     val expectedGeneration = pitchGeneration
-                    val delay = result.swingDelayMs.coerceIn(0L, 450L)
+                    val delay = result.swingDelayMs.coerceIn(0L, 65L)
                     mainHandler.postDelayed({
                         if (isTrackingActive && isAutoSwingEnabled &&
-                            expectedGeneration == pitchGeneration && SystemClock.elapsedRealtime() <= pitchWindowUntilMs + 250L) {
+                            expectedGeneration == pitchGeneration && pitchWindowActive) {
                             AutoSwingAccessibilityService.instance?.performSwingTap(
                                 x = screenWidth * 0.80f, y = screenHeight * 0.75f
                             )
@@ -315,8 +383,8 @@ class CaptureAndTrackService : Service() {
         val ratio = trackerEngine.roiRatio
         val left = (screenWidth * ratio.left).toInt().coerceIn(0, screenWidth - 1)
         val top = (screenHeight * ratio.top).toInt().coerceIn(0, screenHeight - 1)
-        val width = (screenWidth * ratio.width()).toInt().coerceIn(1, screenWidth - left)
-        val height = (screenHeight * ratio.height()).toInt().coerceIn(1, screenHeight - top)
+        val width = (screenWidth * ratio.right).toInt().coerceIn(left + 1, screenWidth) - left
+        val height = (screenHeight * ratio.bottom).toInt().coerceIn(top + 1, screenHeight) - top
         return Rect(left, top, width, height)
     }
 
