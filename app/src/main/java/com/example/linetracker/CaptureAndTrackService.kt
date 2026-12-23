@@ -128,7 +128,6 @@ class CaptureAndTrackService : Service() {
         val latest = latestHud.getAndSet(null)
         pendingHud.set(false)
         if (isTrackingActive && latest != null) {
-            hudView.showRoiGuide = !latest.second
             hudView.updateDetection(latest.first)
         }
     }
@@ -240,7 +239,7 @@ class CaptureAndTrackService : Service() {
                 }
                 latestHud.set(null)
                 hudView.updateDetection(null)
-                hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
+                hudView.visibility = android.view.View.VISIBLE
                 isTrackingActive = active
             },
             onSwingYChanged = { ratio ->
