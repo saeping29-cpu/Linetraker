@@ -339,7 +339,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         }
 
         if (nearby.isNotEmpty()) {
-            val selected = nearby.maxByOrNull { (sample, distance) -> sample.quality - (distance / gate.coerceAtLeast(1f)) * 0.7 }
+            val selected = nearby.maxByOrNull { (sample, distance) -> sample.quality - (distance / gate.coerceAtLeast(1f)) * 0.7 }?.first
                 ?: nearby.first().first
             val distance = hypot((selected.x - previous.x).toDouble(), (selected.y - previous.y).toDouble())
             rememberObserved(selected, timestampMs)
