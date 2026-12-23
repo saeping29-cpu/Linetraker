@@ -54,10 +54,10 @@ data class CandidateStageReport(
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
-    var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
-    var strikeZoneRatio = RectF(0.19f, 0.38f, 0.81f, 0.86f)
-    // Impact line is normalized within the ROI.
-    var swingTriggerYRatio = 0.77f
+    var roiRatio = RectF(0.36f, 0.05f, 0.64f, 0.82f)
+    var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
+    // Strike zone and impact line use screen-normalized coordinates.
+    var swingTriggerYRatio = 0.60f
     // Estimated input latency used to schedule the tap after entering the impact gate.
     var latencyOffsetMs = 70L
     var sceneChanging = false
@@ -291,7 +291,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 if (lastObserved != null) accelerationY.toDouble() else null,
                 stallFrames, ranked.size, choice.status, reportEvidence
             )
-            return selected?.let { detection(it, left, top, width, height, allowSwing) }
+            return selected?.let { detection(it, allowSwing) }
         } finally {
             // Advance the two-frame luma history even while the camera is idle.
             if (!gray.empty()) {
@@ -383,14 +383,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     private fun detection(
-        sample: Sample, left: Int, top: Int, width: Int, height: Int, allowSwing: Boolean
+        sample: Sample, allowSwing: Boolean
     ): BallDetectionResult {
-        val targetY = top + height * swingTriggerYRatio
+        val targetY = screenHeight * swingTriggerYRatio
         val remainY = targetY - sample.y
         val eta = if (velocityY > 0f && remainY >= 0f) solveDownwardCrossingMs(remainY) else null
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
-        val xNorm = (impactX - left) / width
-        val yNorm = (targetY - top) / height
+        val xNorm = impactX / screenWidth
+        val yNorm = targetY / screenHeight
         val strike = eta != null && xNorm in strikeZoneRatio.left..strikeZoneRatio.right &&
             yNorm in strikeZoneRatio.top..strikeZoneRatio.bottom
         val trigger = allowSwing && strike && eta != null && eta <= 65.0 && !swingTriggered
