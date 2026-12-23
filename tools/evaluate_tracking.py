@@ -37,7 +37,7 @@ def annotate(args):
         if event == cv2.EVENT_LBUTTONDOWN and current is not None:
             h, w = current.shape[:2]
             if 0 <= x < w and 0 <= y < h:
-                labels[str(n)] = {"t_ms": times[n], "x": x / w, "y": y / h}
+                labels[str(n)] = {"t_ms": times[n], "state": "BALL", "x": x / w, "y": y / h}
                 n = min(n + 1, len(times) - 1)
                 save()
     cv2.namedWindow("annotation", cv2.WINDOW_AUTOSIZE)
@@ -55,6 +55,8 @@ def annotate(args):
                 cv2.circle(view, (int(entry["x"] * w), int(entry["y"] * h)), 6, (0, 255, 0), 2)
             cv2.putText(view, f"Frame {n} / {len(times)-1}  {times[n]:.1f} ms",
                         (5, 18), cv2.FONT_HERSHEY_SIMPLEX, .45, (0,255,255), 1)
+            cv2.putText(view, "click=ball  b=no ball  u=occluded  n=skip  p=prev  q=quit",
+                        (5, 36), cv2.FONT_HERSHEY_SIMPLEX, .38, (255,255,255), 1)
             cv2.imshow("annotation", view)
             shown = n
             while True:
@@ -66,7 +68,11 @@ def annotate(args):
             if key == ord("q") or key == 27:
                 break
             if key == ord("b"):
-                labels[str(n)] = {"t_ms": times[n], "x": None, "y": None}
+                labels[str(n)] = {"t_ms": times[n], "state": "NO_BALL", "x": None, "y": None}
+                n = min(n + 1, len(times) - 1)
+                save()
+            elif key == ord("u"):
+                labels[str(n)] = {"t_ms": times[n], "state": "OCCLUDED", "x": None, "y": None}
                 n = min(n + 1, len(times) - 1)
                 save()
             elif key == ord("n"):
@@ -91,7 +97,8 @@ def score(args):
     rows = [json.loads(line) for line in args.log.read_text(encoding="utf-8").splitlines() if line.strip()]
     rows.sort(key=lambda r: r["t_ms"])
     ts = [r["t_ms"] for r in rows]
-    tp = fp = fn = predicted = unmatched = negative = 0
+    tp = fp = fn = predicted = unmatched = negative = occluded = 0
+    no_proposal = rejected = unselected = 0
     errors = []
     for label in labels.values():
         t = label["t_ms"]
@@ -105,17 +112,30 @@ def score(args):
             unmatched += 1
             continue
         row = rows[j]
-        truth = label.get("x") is not None
+        state = label.get("state")
+        truth = label.get("x") is not None and state != "OCCLUDED"
         detected = row.get("x") is not None
         if row.get("predicted", False) and detected:
             predicted += 1
             detected = False
+        if state == "OCCLUDED":
+            occluded += 1
+            if detected:
+                unselected += 1
+            continue
         if not truth:
             negative += 1
             if detected:
                 fp += 1
         elif not detected:
             fn += 1
+            proposals = int(row.get("bright_components", 0)) + int(row.get("local_peak_components", 0))
+            if proposals == 0:
+                no_proposal += 1
+            elif int(row.get("candidates", 0)) == 0:
+                rejected += 1
+            else:
+                unselected += 1
         else:
             distance = math.hypot((row["x"] - label["x"]) * w, (row["y"] - label["y"]) * h)
             errors.append(distance)
@@ -127,6 +147,8 @@ def score(args):
     precision = tp / (tp + fp) if tp + fp else None
     recall = tp / (tp + fn) if tp + fn else None
     print(json.dumps({"TP": tp, "FP": fp, "FN": fn, "negative_labels": negative,
+        "occluded_labels": occluded, "visible_ball_no_candidate_proposal": no_proposal,
+        "visible_ball_candidates_all_rejected": rejected, "visible_ball_candidate_not_selected": unselected,
         "prediction_only": predicted, "unmatched_labels": unmatched,
         "precision": precision, "recall": recall,
         "mean_error_px_on_detected_positive_pairs": sum(errors)/len(errors) if errors else None},

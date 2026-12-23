@@ -11,7 +11,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
     private var firstNs = -1L
     private var count = 0
 
-    fun write(timeNs: Long, result: BallDetectionResult?, candidates: Int, scene: Boolean) {
+    fun write(timeNs: Long, result: BallDetectionResult?, analysis: CandidateStageReport, scene: Boolean) {
         val out = writer ?: return
         if (firstNs < 0) firstNs = timeNs
         try {
@@ -19,10 +19,33 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("t_ms", (timeNs - firstNs) / 1_000_000.0)
                 put("roi_left", region.left); put("roi_top", region.top)
                 put("roi_width", region.width()); put("roi_height", region.height())
-                put("candidates", candidates); put("scene_change", scene)
+                put("candidates", analysis.survivorCount)
+                put("analysis_status", if (scene) "SCENE_CHANGE" else analysis.status)
+                put("bright_components", analysis.brightComponents)
+                put("local_peak_components", analysis.localPeakComponents)
+                put("rejected_small", analysis.rejectedSmall)
+                put("rejected_large_uniform_or_ui", analysis.rejectedLarge)
+                put("rejected_elongated_uniform_or_ui", analysis.rejectedElongated)
+                put("rejected_shape", analysis.rejectedShape)
+                put("rejected_low_contrast", analysis.rejectedContrast)
+                put("scene_change", scene)
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
-                put("predicted", result?.isPredicted ?: false)
+                put("predicted", false)
+                put("candidates_detail", org.json.JSONArray().apply {
+                    analysis.candidates.forEach { candidate ->
+                        put(JSONObject().apply {
+                            put("x", (candidate.x - region.left) / region.width().toDouble())
+                            put("y", (candidate.y - region.top) / region.height().toDouble())
+                            put("r", candidate.radius / region.width().toDouble())
+                            put("source", candidate.source)
+                            put("outcome", candidate.outcome)
+                            put("reason", candidate.reason)
+                            put("score", candidate.score)
+                            put("selected", candidate.selected)
+                        })
+                    }
+                })
             }
             out.write(row.toString())
             out.newLine()

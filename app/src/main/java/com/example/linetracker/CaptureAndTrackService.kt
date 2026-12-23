@@ -230,7 +230,7 @@ class CaptureAndTrackService : Service() {
                 if (pendingHud.compareAndSet(false, true)) mainHandler.post(renderHud)
                 if (now - lastUi >= 100) {
                     lastUi = now
-                    controlPanelView.updateTelemetry(result)
+                    controlPanelView.updateTelemetry(result, trackerEngine.candidateReport)
                 }
 
                 if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
@@ -290,7 +290,7 @@ class CaptureAndTrackService : Service() {
             val bytes = ByteArray(recordWidth * recordHeight * 3 / 2)
             yuv.get(0, 0, bytes)
             active.offer(bytes, now)
-            diagnostics?.write(now, detection, trackerEngine.candidateCount, trackerEngine.sceneChanging)
+            diagnostics?.write(now, detection, trackerEngine.candidateReport, trackerEngine.sceneChanging)
         } finally { crop.release(); resized.release(); yuv.release() }
     }
 

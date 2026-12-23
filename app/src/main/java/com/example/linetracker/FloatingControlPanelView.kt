@@ -217,10 +217,18 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps" }
     }
 
-    fun updateTelemetry(result: BallDetectionResult?) {
+    fun updateTelemetry(result: BallDetectionResult?, analysis: CandidateStageReport) {
         post {
-            if (result == null) {
-                infoText.text = "공: 탐색 중...\n궤적: -"
+            if (analysis.status == "SCENE_CHANGE") {
+                infoText.text = "장면 전환 감지\n현재 프레임 분석 대기"
+            } else if (result?.isCurrentFrameCandidate == true) {
+                infoText.text = "현재 프레임 후보 ${analysis.survivorCount}개\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n예측/스윙 판정: 사용 안 함"
+            } else if (analysis.status == "NO_BRIGHT_COMPONENT") {
+                infoText.text = "공 후보 생성 안 됨\n밝은 후보 ${analysis.brightComponents + analysis.localPeakComponents}개"
+            } else if (analysis.status == "CANDIDATES_REJECTED") {
+                infoText.text = "후보 생성 후 전부 탈락\n크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
+            } else if (result == null) {
+                infoText.text = "현재 프레임 분석 대기\n궤적 예측: 사용 안 함"
             } else {
                 val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
                 infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
