@@ -7,7 +7,7 @@ import android.view.View
 class BallOverlayHudView(context: Context) : View(context) {
 
     var showRoiGuide = true
-    var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
+    var roiRatio = RectF(0.36f, 0.05f, 0.64f, 0.82f)
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
 
@@ -106,7 +106,12 @@ class BallOverlayHudView(context: Context) : View(context) {
             // 상태 텍스트
             val tag = if (ball.isCurrentFrameCandidate) "현재 프레임 후보" else if (ball.isPredicted) "위치 예측" else if (ball.isStrikePredicted) "스트라이크" else "볼"
             labelPaint.color = baseColor
-            canvas.drawText(tag, ball.x + ball.radius + 18f, ball.y + 10f, labelPaint)
+            val textWidth = labelPaint.measureText(tag)
+            val rightX = ball.x + ball.radius + 18f
+            val leftX = ball.x - ball.radius - 18f - textWidth
+            val textX = if (rightX + textWidth > w - 8f) leftX.coerceAtLeast(8f) else rightX.coerceAtLeast(8f)
+            val textY = (ball.y + 10f).coerceIn(labelPaint.textSize + 8f, h - 8f)
+            canvas.drawText(tag, textX, textY, labelPaint)
         }
     }
 }

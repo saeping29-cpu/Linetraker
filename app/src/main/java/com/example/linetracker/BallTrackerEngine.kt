@@ -12,7 +12,8 @@ data class BallDetectionResult(
     val isStrikePredicted: Boolean,
     val predictedImpactX: Float, val predictedImpactY: Float,
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false,
-    val isCurrentFrameCandidate: Boolean = false
+    val isCurrentFrameCandidate: Boolean = false,
+    val swingDelayMs: Long = 0L
 )
 
 data class CandidateEvidence(
@@ -23,13 +24,15 @@ data class CandidateEvidence(
     val outcome: String,
     val reason: String,
     val score: Double,
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    val motionSupport: Double = 0.0
 )
 
 data class CandidateStageReport(
     val brightComponents: Int = 0,
     val localPeakComponents: Int = 0,
     val rejectedSmall: Int = 0,
+    val rejectedBoundary: Int = 0,
     val rejectedLarge: Int = 0,
     val rejectedElongated: Int = 0,
     val rejectedShape: Int = 0,
@@ -37,13 +40,20 @@ data class CandidateStageReport(
     val continuityRejected: Int = 0,
     val distanceFromTrackPx: Double? = null,
     val continuityGatePx: Double? = null,
+    val velocityX: Double? = null,
+    val velocityY: Double? = null,
+    val accelerationY: Double? = null,
+    val stallFrames: Int = 0,
     val survivorCount: Int = 0,
     val status: String = "NO_BRIGHT_COMPONENT",
     val candidates: List<CandidateEvidence> = emptyList()
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
-    var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
+    // Wider and higher to include the pitcher's release, while staying inside the field.
+    // The available 320x406 capture shows the released ball above y=0.14.
+    // Keep enough room above the mound for that first visible flight segment.
+    var roiRatio = RectF(0.36f, 0.05f, 0.64f, 0.82f)
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
     var latencyOffsetMs = 70L
@@ -54,7 +64,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     var candidateReport = CandidateStageReport()
         private set
 
-    private data class Sample(val x: Float, val y: Float, val r: Float, val quality: Double, val source: String)
+    private data class Sample(
+        val x: Float,
+        val y: Float,
+        val r: Float,
+        val quality: Double,
+        val source: String,
+        val motionSupport: Double = 0.0
+    )
     private data class TrackingChoice(
         val sample: Sample?,
         val status: String,
@@ -62,6 +79,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val distanceFromTrackPx: Double? = null,
         val continuityGatePx: Double? = null
     )
+    private data class MovingLink(val previous: Sample, val current: Sample, val distance: Double)
 
     private var previous: Mat? = null
     private var lastRegion: Rect? = null
@@ -79,8 +97,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var requireMovingReacquisition = false
     private var previousFrameCandidates: List<Sample> = emptyList()
     private var previousFrameCandidatesAtMs = 0L
+    private var velocityX = 0f // measured screen pixels per millisecond
+    private var velocityY = 0f
+    private var accelerationY = 0f // measured screen pixels per millisecond squared
+    private var hasVelocity = false
+    private var stallFrames = 0
+    private var strikePredictionFrames = 0
+    private var swingTriggered = false
 
-    fun processFrame(rgbaFrame: Mat, timestampMs: Long): BallDetectionResult? {
+    fun processFrame(rgbaFrame: Mat, timestampMs: Long, allowSwing: Boolean = false): BallDetectionResult? {
         val left = (screenWidth * roiRatio.left).toInt().coerceIn(0, screenWidth - 1)
         val top = (screenHeight * roiRatio.top).toInt().coerceIn(0, screenHeight - 1)
         val width = (screenWidth * roiRatio.width()).toInt().coerceIn(1, screenWidth - left)
@@ -103,6 +128,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val hierarchy = Mat()
         val whiteContours = ArrayList<MatOfPoint>()
         val peakContours = ArrayList<MatOfPoint>()
+        var hasTemporalFrame = false
         candidateCount = 0
         try {
             Imgproc.cvtColor(roi, gray, Imgproc.COLOR_RGBA2GRAY)
@@ -113,6 +139,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 previous = gray.clone()
                 lastRegion = region
             } else {
+                hasTemporalFrame = true
                 Core.absdiff(gray, old, diff)
                 gray.copyTo(old)
                 Imgproc.threshold(diff, motion, 16.0, 255.0, Imgproc.THRESH_BINARY)
@@ -133,8 +160,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             Core.inRange(hsv, Scalar(0.0, 0.0, 155.0), Scalar(180.0, 105.0, 255.0), white)
             Imgproc.morphologyEx(white, white, Imgproc.MORPH_OPEN, kernel)
 
-            // White segmentation is frame-local. Motion is retained only for cut detection;
-            // intersecting white pixels with motion was dropping a visible ball between frames.
+            // Motion contributes supporting evidence, but never gates a bright candidate out.
+            // This keeps a visible ball detectable when it overlaps a white uniform.
             val localKernelSize = (9.0 * scale).toInt().coerceIn(7, 25).let { if (it % 2 == 0) it + 1 else it }
             val localKernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(localKernelSize.toDouble(), localKernelSize.toDouble()))
             try {
@@ -151,10 +178,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             } finally { whiteInput.release(); peakInput.release() }
 
             var rejectedSmall = 0
+            var rejectedBoundary = 0
             var rejectedLarge = 0
             var rejectedElongated = 0
             var rejectedShape = 0
             var rejectedContrast = 0
+            val edgeMarginPx = maxOf(12, (8.0 * scale).toInt())
             val survivors = ArrayList<Sample>()
             val evidence = ArrayList<CandidateEvidence>()
 
@@ -171,10 +200,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         var outcome = "REJECTED"
                         var reason = ""
                         var score = 0.0
+                        var motionSupport = 0.0
                         val minArea = maxOf(2.0, 3.0 * scale * scale)
                         val maxArea = 260.0 * scale * scale
                         val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height).coerceAtLeast(1)
-                        if (area < minArea) {
+                        if (box.x < edgeMarginPx || box.y < edgeMarginPx ||
+                            box.x + box.width > width - edgeMarginPx || box.y + box.height > height - edgeMarginPx) {
+                            rejectedBoundary++
+                            reason = "ROI_EDGE_MARGIN"
+                        } else if (area < minArea) {
                             rejectedSmall++
                             reason = "AREA_TOO_SMALL"
                         } else if (area > maxArea) {
@@ -205,8 +239,18 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                     rejectedContrast++
                                     reason = "LOW_LOCAL_CONTRAST"
                                 } else {
-                                    score = roundness + minOf(contrast / 80.0, 1.0)
-                                    val sample = Sample(left + center.x.toFloat(), top + center.y.toFloat(), radius[0], score, source)
+                                    if (hasTemporalFrame) {
+                                        val motionPatch = Mat(motion, Rect(x0, y0, x1 - x0, y1 - y0))
+                                        motionSupport = try {
+                                            Core.countNonZero(motionPatch).toDouble() / ((x1 - x0).toDouble() * (y1 - y0))
+                                        } finally { motionPatch.release() }
+                                    }
+                                    // Motion raises a candidate's rank, but does not veto a ball
+                                    // whose white center merges with a moving uniform.
+                                    score = roundness + minOf(contrast / 80.0, 1.0) + minOf(motionSupport / 0.25, 1.0) * 0.45
+                                    val sample = Sample(
+                                        left + center.x.toFloat(), top + center.y.toFloat(), radius[0], score, source, motionSupport
+                                    )
                                     val duplicate = survivors.firstOrNull {
                                         hypot((it.x - sample.x).toDouble(), (it.y - sample.y).toDouble()) <= maxOf(it.r, sample.r) * 0.8
                                     }
@@ -222,7 +266,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                             }
                         }
                         evidence.add(CandidateEvidence(left + center.x.toFloat(), top + center.y.toFloat(), radius[0], source,
-                            outcome, reason, score))
+                            outcome, reason, score, motionSupport = motionSupport))
                     } finally { points.release() }
                 }
             }
@@ -237,22 +281,25 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 else -> "CANDIDATES_REJECTED"
             }
             val trackBefore = lastObserved
-            val choice = chooseTrackedCandidate(ranked, timestampMs, height, rawStatus)
+            val choice = chooseTrackedCandidate(ranked, timestampMs, width, height, rawStatus)
             previousFrameCandidates = ranked
             previousFrameCandidatesAtMs = timestampMs
             val chosen = choice.sample
             val selectedEvidence = evidence.map { item ->
                 val isChosen = chosen != null && item.outcome == "SURVIVED" &&
                     hypot((item.x - chosen.x).toDouble(), (item.y - chosen.y).toDouble()) < 0.5
-                val distance = trackBefore?.let { hypot((item.x - it.x).toDouble(), (item.y - it.y).toDouble()) }
                 val isJumpRejected = chosen == null && choice.continuityRejected > 0 && item.outcome == "SURVIVED" &&
-                    (trackBefore == null || choice.continuityGatePx == null ||
-                        (distance != null && distance > choice.continuityGatePx))
+                    (choice.status == "TRACK_STALL_REJECTED" || choice.status == "TRACK_DISCONTINUITY_REJECTED" ||
+                        choice.status == "TRACK_REACQUIRING" || trackBefore == null)
                 when {
                     isChosen -> item.copy(selected = true)
                     isJumpRejected -> item.copy(
                         outcome = "REJECTED",
-                        reason = if (trackBefore == null) "REACQUIRE_CONFIRMATION_PENDING" else "TRACK_DISCONTINUITY_WAITING",
+                        reason = when {
+                            choice.status == "TRACK_STALL_REJECTED" -> "STATIC_CANDIDATE_STALL"
+                            trackBefore == null || choice.continuityGatePx == null -> "REACQUIRE_CONFIRMATION_PENDING"
+                            else -> "TRACK_DISCONTINUITY_WAITING"
+                        },
                         selected = false
                     )
                     else -> item
@@ -262,6 +309,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 brightComponents = whiteContours.size,
                 localPeakComponents = peakContours.size,
                 rejectedSmall = rejectedSmall,
+                rejectedBoundary = rejectedBoundary,
                 rejectedLarge = rejectedLarge,
                 rejectedElongated = rejectedElongated,
                 rejectedShape = rejectedShape,
@@ -269,6 +317,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 continuityRejected = choice.continuityRejected,
                 distanceFromTrackPx = choice.distanceFromTrackPx,
                 continuityGatePx = choice.continuityGatePx,
+                velocityX = if (hasVelocity) velocityX.toDouble() else null,
+                velocityY = if (hasVelocity) velocityY.toDouble() else null,
+                accelerationY = if (hasVelocity) accelerationY.toDouble() else null,
+                stallFrames = stallFrames,
                 survivorCount = survivors.size,
                 status = choice.status,
                 candidates = selectedEvidence.sortedWith(
@@ -278,8 +330,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 ).take(20)
             )
             return chosen?.let {
-                BallDetectionResult(it.x, it.y, it.r, false, it.x, it.y, false,
-                    isPredicted = false, isCurrentFrameCandidate = true)
+                toDetectionResult(it, timestampMs, allowSwing)
             }
         } finally {
             whiteContours.forEach { it.release() }
@@ -299,13 +350,33 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         candidateReport = CandidateStageReport()
         previousFrameCandidates = emptyList()
         previousFrameCandidatesAtMs = 0L
+        swingTriggered = false
         clearTracking(requireMotion = false)
     }
+
+    /** Start a fresh pitch track; only subsequent observed frames may reacquire the ball. */
+    fun beginPitch() {
+        previous?.release()
+        previous = null
+        lastRegion = null
+        sceneChanging = false
+        sceneUntil = 0L
+        clearTracking(requireMotion = true)
+        strikePredictionFrames = 0
+        swingTriggered = false
+    }
+
+    fun setExternalStatus(status: String) {
+        candidateCount = 0
+        candidateReport = CandidateStageReport(status = status)
+    }
+
     fun close() { reset(); kernel.release() }
 
     private fun chooseTrackedCandidate(
         candidates: List<Sample>,
         timestampMs: Long,
+        roiWidth: Int,
         roiHeight: Int,
         rawStatus: String
     ): TrackingChoice {
@@ -331,24 +402,40 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         }
 
         val previous = lastObserved!!
-        val elapsedSec = ((timestampMs - lastObservedAtMs).coerceAtLeast(1L)) / 1000.0
-        val gate = maxOf(6f * scale.toFloat(), minOf(roiHeight * 0.18f, roiHeight * 2.8f * elapsedSec.toFloat()))
+        val dtMs = ((timestampMs - lastObservedAtMs).coerceAtLeast(1L)).toFloat()
+        val expectedX = if (hasVelocity) velocityX * dtMs else 0f
+        val expectedY = if (hasVelocity && velocityY > 0f) velocityY * dtMs + 0.5f * accelerationY * dtMs * dtMs else 0f
+        val gateX = maxOf(8f * scale.toFloat(), roiWidth * 0.12f, kotlin.math.abs(expectedX) * 1.8f + roiWidth * 0.025f)
+        val gateDown = maxOf(8f * scale.toFloat(), roiHeight * 0.28f, expectedY * 1.8f + roiHeight * 0.05f)
+        val gateUp = maxOf(8f * scale.toFloat(), roiHeight * 0.04f)
+        val gate = maxOf(gateX, gateDown)
         val nearby = candidates.mapNotNull { sample ->
+            val residualX = sample.x - (previous.x + expectedX)
+            val residualY = sample.y - (previous.y + expectedY)
             val distance = hypot((sample.x - previous.x).toDouble(), (sample.y - previous.y).toDouble())
-            if (distance <= gate) sample to distance else null
+            val downward = velocityY <= 0f || sample.y >= previous.y - gateUp
+            if (kotlin.math.abs(residualX) <= gateX && residualY in -gateUp..gateDown && downward) sample to distance else null
         }
 
         if (nearby.isNotEmpty()) {
             val selected = nearby.maxByOrNull { (sample, distance) -> sample.quality - (distance / gate.coerceAtLeast(1f)) * 0.7 }?.first
                 ?: nearby.first().first
             val distance = hypot((selected.x - previous.x).toDouble(), (selected.y - previous.y).toDouble())
+            if (!observeStep(previous, selected, timestampMs)) {
+                val rejected = candidates.size
+                clearTracking(requireMotion = true, preserveFrameCandidates = true)
+                return TrackingChoice(null, "TRACK_STALL_REJECTED", rejected, distance, gate.toDouble())
+            }
             rememberObserved(selected, timestampMs)
             clearPendingRelock()
             return TrackingChoice(selected, "TRACK_CONTINUITY_ACCEPTED", 0, distance)
         }
 
         val farCount = candidates.count { sample ->
-            hypot((sample.x - previous.x).toDouble(), (sample.y - previous.y).toDouble()) > gate
+            val residualX = sample.x - (previous.x + expectedX)
+            val residualY = sample.y - (previous.y + expectedY)
+            kotlin.math.abs(residualX) > gateX || residualY < -gateUp || residualY > gateDown ||
+                (velocityY > 0f && sample.y < previous.y - gateUp)
         }
         val relock = advanceReacquisition(candidates, timestampMs, roiHeight)
         if (relock.sample != null) return relock
@@ -375,22 +462,23 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
         // If the pending point is a stationary UI element, switch the relock attempt
         // to a candidate that has moved across the last observed frames.
-        if (movingMatch != null && (match == null || match.second < 1f) && movingMatch.second >= 1f) {
-            pendingRelock = movingMatch.first
+        if (movingMatch != null && (match == null || match.second < 1f) && movingMatch.distance >= 1.0) {
+            pendingRelock = movingMatch.current
             pendingRelockAtMs = timestampMs
             pendingRelockFrames = 2
-            pendingRelockTravelPx = movingMatch.second.toFloat()
+            pendingRelockTravelPx = movingMatch.distance.toFloat()
+            if (movingMatch.distance >= 4.0 && movingMatch.current.motionSupport >= 0.08) {
+                updateVelocity(movingMatch.previous, movingMatch.current,
+                    (timestampMs - previousFrameCandidatesAtMs).coerceAtLeast(1L))
+                rememberObserved(movingMatch.current, timestampMs)
+                clearPendingRelock()
+                requireMovingReacquisition = false
+                return TrackingChoice(movingMatch.current, "TRACK_REACQUIRED", 0, movingMatch.distance)
+            }
             return TrackingChoice(null, "TRACK_REACQUIRING", candidates.size)
         }
 
         if (pending == null || match == null) {
-            if (movingMatch != null && movingMatch.second >= 1f) {
-                pendingRelock = movingMatch.first
-                pendingRelockAtMs = timestampMs
-                pendingRelockFrames = 2
-                pendingRelockTravelPx = movingMatch.second.toFloat()
-                return TrackingChoice(null, "TRACK_REACQUIRING", candidates.size)
-            }
             pendingRelock = candidates.first()
             pendingRelockAtMs = timestampMs
             pendingRelockFrames = 1
@@ -400,6 +488,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
         val selected = match.first
         val step = match.second.toFloat()
+        val priorPending = pendingRelock
+        val priorPendingAtMs = pendingRelockAtMs
         pendingRelockTravelPx += step
         pendingRelockFrames++
         pendingRelock = selected
@@ -407,7 +497,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
         // A remote candidate must form a short, moving sequence before it can replace
         // the current track. A fixed UI icon therefore cannot steal the location.
-        if (pendingRelockFrames >= 3 && pendingRelockTravelPx >= 2.0f) {
+        val quickMovingLock = pendingRelockFrames >= 2 && pendingRelockTravelPx >= 4.0f && selected.motionSupport >= 0.08
+        if (quickMovingLock || (pendingRelockFrames >= 3 && pendingRelockTravelPx >= 4.0f)) {
+            if (priorPending != null) updateVelocity(priorPending, selected, (timestampMs - priorPendingAtMs).coerceAtLeast(1L))
             rememberObserved(selected, timestampMs)
             clearPendingRelock()
             requireMovingReacquisition = false
@@ -420,21 +512,120 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         candidates: List<Sample>,
         timestampMs: Long,
         roiHeight: Int
-    ): Pair<Sample, Double>? {
+    ): MovingLink? {
         if (previousFrameCandidates.isEmpty() || previousFrameCandidatesAtMs <= 0L) return null
         val elapsedSec = ((timestampMs - previousFrameCandidatesAtMs).coerceAtLeast(1L)) / 1000.0
         val gate = maxOf(5f * scale.toFloat(), minOf(roiHeight * 0.16f, roiHeight * 2.8f * elapsedSec.toFloat()))
         return candidates.mapNotNull { current ->
-            val distance = previousFrameCandidates.minOfOrNull { previous ->
-                hypot((current.x - previous.x).toDouble(), (current.y - previous.y).toDouble())
-            } ?: return@mapNotNull null
-            if (distance < 1.0 || distance > gate) null else current to distance
-        }.maxByOrNull { (sample, distance) -> sample.quality + minOf(distance / gate.coerceAtLeast(1f), 1.0) * 0.8 }
+            var nearestPrevious: Sample? = null
+            var nearestDistance = Double.POSITIVE_INFINITY
+            for (previous in previousFrameCandidates) {
+                val distance = hypot((current.x - previous.x).toDouble(), (current.y - previous.y).toDouble())
+                if (distance < nearestDistance) {
+                    nearestDistance = distance
+                    nearestPrevious = previous
+                }
+            }
+            val previous = nearestPrevious ?: return@mapNotNull null
+            if (nearestDistance < 1.0 || nearestDistance > gate) null else MovingLink(previous, current, nearestDistance)
+        }.maxByOrNull { link -> link.current.quality + minOf(link.distance / gate.coerceAtLeast(1f), 1.0) * 0.8 }
     }
 
     private fun rememberObserved(sample: Sample, timestampMs: Long) {
         lastObserved = sample
         lastObservedAtMs = timestampMs
+    }
+
+    private fun observeStep(previous: Sample, current: Sample, timestampMs: Long): Boolean {
+        val elapsedMs = (timestampMs - lastObservedAtMs).coerceAtLeast(1L)
+        val distance = hypot((current.x - previous.x).toDouble(), (current.y - previous.y).toDouble()).toFloat()
+        val minimumMotionPx = 5f * (elapsedMs / 33f).coerceIn(0.5f, 2f)
+        if (distance < minimumMotionPx) {
+            stallFrames++
+        } else {
+            stallFrames = 0
+            updateVelocity(previous, current, elapsedMs)
+        }
+        return stallFrames < 2
+    }
+
+    private fun updateVelocity(previous: Sample, current: Sample, elapsedMs: Long) {
+        val dt = elapsedMs.coerceAtLeast(1L).toFloat()
+        val measuredX = (current.x - previous.x) / dt
+        val measuredY = (current.y - previous.y) / dt
+        if (hasVelocity) {
+            val priorVelocityY = velocityY
+            velocityX = velocityX * 0.55f + measuredX * 0.45f
+            velocityY = velocityY * 0.55f + measuredY * 0.45f
+            val measuredAccelerationY = ((measuredY - priorVelocityY) / dt).coerceIn(-0.02f, 0.02f)
+            accelerationY = accelerationY * 0.75f + measuredAccelerationY * 0.25f
+        } else {
+            velocityX = measuredX
+            velocityY = measuredY
+            accelerationY = 0f
+            hasVelocity = true
+        }
+    }
+
+    private fun toDetectionResult(sample: Sample, timestampMs: Long, allowSwing: Boolean): BallDetectionResult {
+        var impactX = sample.x
+        var impactY = sample.y
+        var etaMs = Double.NaN
+        var strikePredicted = false
+        val targetY = screenHeight * swingTriggerYRatio
+        val remainingY = targetY - sample.y
+        if (hasVelocity && velocityY > 0.05f && remainingY >= 0f && remainingY <= screenHeight * 0.45f) {
+            val timeToTarget = solveDownwardCrossingMs(remainingY)
+            if (timeToTarget != null && timeToTarget in 0.0..450.0) {
+                etaMs = timeToTarget
+                impactX = sample.x + velocityX * timeToTarget.toFloat()
+                impactY = targetY
+                val zoneLeft = screenWidth * strikeZoneRatio.left - sample.r
+                val zoneRight = screenWidth * strikeZoneRatio.right + sample.r
+                val zoneTop = screenHeight * strikeZoneRatio.top
+                val zoneBottom = screenHeight * strikeZoneRatio.bottom
+                strikePredicted = targetY in zoneTop..zoneBottom && impactX in zoneLeft..zoneRight
+            }
+        }
+
+        strikePredictionFrames = if (strikePredicted) (strikePredictionFrames + 1).coerceAtMost(5) else 0
+        val triggerSwing = allowSwing && strikePredicted && strikePredictionFrames >= 2 && !swingTriggered
+        if (triggerSwing) swingTriggered = true
+        val delayMs = if (etaMs.isNaN()) 0L else (etaMs - latencyOffsetMs).coerceAtLeast(0.0).toLong()
+        return BallDetectionResult(
+            x = sample.x,
+            y = sample.y,
+            radius = sample.r,
+            isStrikePredicted = strikePredicted,
+            predictedImpactX = impactX,
+            predictedImpactY = impactY,
+            shouldTriggerSwing = triggerSwing,
+            isPredicted = false,
+            isCurrentFrameCandidate = true,
+            swingDelayMs = delayMs
+        )
+    }
+
+    private fun solveDownwardCrossingMs(distanceY: Float): Double? {
+        val v = velocityY.toDouble()
+        val a = accelerationY.toDouble()
+        if (kotlin.math.abs(a) < 0.00001) {
+            if (v <= 0.0) return null
+            return distanceY.toDouble() / v
+        }
+        val discriminant = v * v + 2.0 * a * distanceY.toDouble()
+        if (discriminant < 0.0) return null
+        val root = kotlin.math.sqrt(discriminant)
+        val first = (-v + root) / a
+        val second = (-v - root) / a
+        val firstValid = first > 0.0 && first.isFinite()
+        val secondValid = second > 0.0 && second.isFinite()
+        return when {
+            firstValid && secondValid -> minOf(first, second)
+            firstValid -> first
+            secondValid -> second
+            else -> null
+        }
     }
 
     private fun clearPendingRelock() {
@@ -444,12 +635,20 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         pendingRelockTravelPx = 0f
     }
 
-    private fun clearTracking(requireMotion: Boolean) {
+    private fun clearTracking(requireMotion: Boolean, preserveFrameCandidates: Boolean = false) {
         lastObserved = null
         lastObservedAtMs = 0L
-        previousFrameCandidates = emptyList()
-        previousFrameCandidatesAtMs = 0L
+        if (!preserveFrameCandidates) {
+            previousFrameCandidates = emptyList()
+            previousFrameCandidatesAtMs = 0L
+        }
         clearPendingRelock()
         requireMovingReacquisition = requireMotion
+        velocityX = 0f
+        velocityY = 0f
+        accelerationY = 0f
+        hasVelocity = false
+        stallFrames = 0
+        strikePredictionFrames = 0
     }
 }

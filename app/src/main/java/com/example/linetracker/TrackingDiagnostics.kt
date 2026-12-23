@@ -11,7 +11,17 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
     private var firstNs = -1L
     private var count = 0
 
-    fun write(timeNs: Long, result: BallDetectionResult?, analysis: CandidateStageReport, scene: Boolean) {
+    fun write(
+        timeNs: Long,
+        result: BallDetectionResult?,
+        analysis: CandidateStageReport,
+        scene: Boolean,
+        cameraState: String,
+        pitchWindowActive: Boolean,
+        zoneUiVisible: Boolean,
+        zoneUiColoredCells: Int,
+        sceneChangedSamples: Int
+    ) {
         val out = writer ?: return
         if (firstNs < 0) firstNs = timeNs
         try {
@@ -24,6 +34,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("bright_components", analysis.brightComponents)
                 put("local_peak_components", analysis.localPeakComponents)
                 put("rejected_small", analysis.rejectedSmall)
+                put("rejected_boundary", analysis.rejectedBoundary)
                 put("rejected_large_uniform_or_ui", analysis.rejectedLarge)
                 put("rejected_elongated_uniform_or_ui", analysis.rejectedElongated)
                 put("rejected_shape", analysis.rejectedShape)
@@ -31,9 +42,23 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("continuity_rejected", analysis.continuityRejected)
                 put("distance_from_track_px", analysis.distanceFromTrackPx ?: JSONObject.NULL)
                 put("continuity_gate_px", analysis.continuityGatePx ?: JSONObject.NULL)
+                put("track_vx_px_ms", analysis.velocityX ?: JSONObject.NULL)
+                put("track_vy_px_ms", analysis.velocityY ?: JSONObject.NULL)
+                put("track_ay_px_ms2", analysis.accelerationY ?: JSONObject.NULL)
+                put("stall_frames", analysis.stallFrames)
+                put("camera_state", cameraState)
+                put("pitch_window_active", pitchWindowActive)
+                put("zone_ui_visible", zoneUiVisible)
+                put("zone_ui_colored_cells", zoneUiColoredCells)
+                put("scene_changed_samples", sceneChangedSamples)
                 put("scene_change", scene)
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
+                put("strike_predicted", result?.isStrikePredicted ?: false)
+                put("swing_triggered", result?.shouldTriggerSwing ?: false)
+                put("swing_delay_ms", result?.swingDelayMs ?: JSONObject.NULL)
+                put("impact_x", if (result == null) JSONObject.NULL else (result.predictedImpactX - region.left) / region.width().toDouble())
+                put("impact_y", if (result == null) JSONObject.NULL else (result.predictedImpactY - region.top) / region.height().toDouble())
                 put("predicted", false)
                 put("candidates_detail", org.json.JSONArray().apply {
                     analysis.candidates.forEach { candidate ->
@@ -45,6 +70,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                             put("outcome", candidate.outcome)
                             put("reason", candidate.reason)
                             put("score", candidate.score)
+                            put("motion_support", candidate.motionSupport)
                             put("selected", candidate.selected)
                         })
                     }

@@ -217,21 +217,36 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps" }
     }
 
-    fun updateTelemetry(result: BallDetectionResult?, analysis: CandidateStageReport) {
+    fun updateTelemetry(
+        result: BallDetectionResult?,
+        analysis: CandidateStageReport,
+        cameraState: String = "UNKNOWN",
+        pitchWindowActive: Boolean = false
+    ) {
         post {
-            if (analysis.status == "SCENE_CHANGE") {
+            if (cameraState == "ZONE_UI_WAIT") {
+                infoText.text = "타격 UI 감지 대기\n수비·인플레이 화면에서는 추적/스윙 중지"
+            } else if (cameraState == "ZONE_UI_VISIBLE") {
+                infoText.text = "타격 UI 확인 · 투구 대기\n조준 화면이 사라질 때 추적 시작"
+            } else if (cameraState == "POST_PITCH_WAIT") {
+                infoText.text = "투구 추적창 종료\n다음 타격 UI를 기다리는 중"
+            } else if (cameraState == "SCENE_CUT" || analysis.status == "SCENE_CHANGE") {
                 infoText.text = "장면 전환 감지\n현재 프레임 분석 대기"
             } else if (analysis.status == "TRACK_DISCONTINUITY_REJECTED") {
                 infoText.text = "후보 좌표 급변 감지 · 전환 보류\n현재 위치 유지 없이 새 후보 확인 중"
+            } else if (analysis.status == "TRACK_STALL_REJECTED") {
+                infoText.text = "정체 후보 폐기\n움직이는 공 후보 재탐색 중"
             } else if (analysis.status == "TRACK_REACQUIRING") {
                 infoText.text = "새 후보 재확인 중\n움직임이 이어지는 후보만 다시 연결"
             } else if (result?.isCurrentFrameCandidate == true) {
                 val trackingLabel = if (analysis.status == "TRACK_REACQUIRED") "재연결된 현재 후보" else if (analysis.status == "TRACK_CONTINUITY_ACCEPTED") "연속 추적 후보" else "현재 프레임 후보"
-                infoText.text = "$trackingLabel ${analysis.survivorCount}개\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n예측/스윙 판정: 사용 안 함"
+                val phase = if (pitchWindowActive) "투구 감시 중" else cameraState
+                val swing = if (result.isStrikePredicted) "존 통과 예상" else "존 통과 미확정"
+                infoText.text = "$trackingLabel (${analysis.survivorCount} 후보) · $phase\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px · $swing"
             } else if (analysis.status == "NO_BRIGHT_COMPONENT") {
                 infoText.text = "공 후보 생성 안 됨\n밝은 후보 ${analysis.brightComponents + analysis.localPeakComponents}개"
             } else if (analysis.status == "CANDIDATES_REJECTED") {
-                infoText.text = "후보 생성 후 전부 탈락\n크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
+                infoText.text = "후보 생성 후 전부 탈락\n경계 ${analysis.rejectedBoundary} · 크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
             } else if (result == null) {
                 infoText.text = "현재 프레임 분석 대기\n궤적 예측: 사용 안 함"
             } else {
