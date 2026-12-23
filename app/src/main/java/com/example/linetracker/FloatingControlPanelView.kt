@@ -101,19 +101,19 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // 스윙 기준 높이 슬라이더 (50% ~ 70%)
+        // ROI 기준 스윙 높이 슬라이더 (50% ~ 90%)
         val swingLabel = TextView(context).apply {
-            text = "스윙 기준 높이: 60%"
+            text = "ROI 스윙 기준: 77%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
         val swingSeek = SeekBar(context).apply {
-            max = 20
-            progress = 10 // 50 + 10 = 60%
+            max = 40
+            progress = 27
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 50 + p
-                    swingLabel.text = "스윙 기준 높이: $pct%"
+                    swingLabel.text = "ROI 스윙 기준: $pct%"
                     onSwingYChanged(pct / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -224,22 +224,18 @@ class FloatingControlPanelView(
         pitchWindowActive: Boolean = false
     ) {
         post {
-            if (cameraState == "ZONE_UI_WAIT") {
+            if (cameraState == "STANDBY") {
                 infoText.text = "타격 UI 감지 대기\n수비·인플레이 화면에서는 추적/스윙 중지"
             } else if (cameraState == "ZONE_UI_VISIBLE") {
                 infoText.text = "타격 UI 확인 · 투구 대기\n조준 화면이 사라질 때 추적 시작"
-            } else if (cameraState == "POST_PITCH_WAIT") {
-                infoText.text = "투구 추적창 종료\n다음 타격 UI를 기다리는 중"
             } else if (cameraState == "SCENE_CUT" || analysis.status == "SCENE_CHANGE") {
                 infoText.text = "장면 전환 감지\n현재 프레임 분석 대기"
             } else if (analysis.status == "TRACK_DISCONTINUITY_REJECTED") {
                 infoText.text = "후보 좌표 급변 감지 · 전환 보류\n현재 위치 유지 없이 새 후보 확인 중"
             } else if (analysis.status == "TRACK_STALL_REJECTED") {
                 infoText.text = "정체 후보 폐기\n움직이는 공 후보 재탐색 중"
-            } else if (analysis.status == "TRACK_REACQUIRING") {
-                infoText.text = "새 후보 재확인 중\n움직임이 이어지는 후보만 다시 연결"
             } else if (result?.isCurrentFrameCandidate == true) {
-                val trackingLabel = if (analysis.status == "TRACK_REACQUIRED") "재연결된 현재 후보" else if (analysis.status == "TRACK_CONTINUITY_ACCEPTED") "연속 추적 후보" else "현재 프레임 후보"
+                val trackingLabel = if (analysis.status == "TRACK_ACQUIRED") "재연결된 현재 후보" else if (analysis.status == "TRACK_CONTINUITY_ACCEPTED") "연속 추적 후보" else "현재 프레임 후보"
                 val phase = if (pitchWindowActive) "투구 감시 중" else cameraState
                 val swing = if (result.isStrikePredicted) "존 통과 예상" else "존 통과 미확정"
                 infoText.text = "$trackingLabel (${analysis.survivorCount} 후보) · $phase\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px · $swing"
@@ -248,7 +244,7 @@ class FloatingControlPanelView(
             } else if (analysis.status == "CANDIDATES_REJECTED") {
                 infoText.text = "후보 생성 후 전부 탈락\n경계 ${analysis.rejectedBoundary} · 크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
             } else if (result == null) {
-                infoText.text = "현재 프레임 분석 대기\n궤적 예측: 사용 안 함"
+                infoText.text = "현재 프레임 분석 대기\n릴리스 방향 조건을 만족하는 후보 탐색 중"
             } else {
                 val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
                 infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n궤적: $verdict"
