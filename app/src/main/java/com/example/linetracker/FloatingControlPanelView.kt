@@ -221,8 +221,13 @@ class FloatingControlPanelView(
         post {
             if (analysis.status == "SCENE_CHANGE") {
                 infoText.text = "장면 전환 감지\n현재 프레임 분석 대기"
+            } else if (analysis.status == "TRACK_DISCONTINUITY_REJECTED") {
+                infoText.text = "후보 좌표 급변 감지 · 전환 보류\n현재 위치 유지 없이 새 후보 확인 중"
+            } else if (analysis.status == "TRACK_REACQUIRING") {
+                infoText.text = "새 후보 재확인 중\n움직임이 이어지는 후보만 다시 연결"
             } else if (result?.isCurrentFrameCandidate == true) {
-                infoText.text = "현재 프레임 후보 ${analysis.survivorCount}개\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n예측/스윙 판정: 사용 안 함"
+                val trackingLabel = if (analysis.status == "TRACK_REACQUIRED") "재연결된 현재 후보" else if (analysis.status == "TRACK_CONTINUITY_ACCEPTED") "연속 추적 후보" else "현재 프레임 후보"
+                infoText.text = "$trackingLabel ${analysis.survivorCount}개\nx=${result.x.toInt()}, y=${result.y.toInt()} r=${"%.1f".format(result.radius)}px\n예측/스윙 판정: 사용 안 함"
             } else if (analysis.status == "NO_BRIGHT_COMPONENT") {
                 infoText.text = "공 후보 생성 안 됨\n밝은 후보 ${analysis.brightComponents + analysis.localPeakComponents}개"
             } else if (analysis.status == "CANDIDATES_REJECTED") {
