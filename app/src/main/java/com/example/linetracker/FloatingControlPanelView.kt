@@ -101,20 +101,19 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // ROI 기준 스윙 높이 슬라이더 (50% ~ 90%)
+        // Strike-zone swing height slider (top to bottom of the red zone).
         val swingLabel = TextView(context).apply {
-            text = "ROI 스윙 기준: 77%"
+            text = "존 내 타격 위치: 50%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
         val swingSeek = SeekBar(context).apply {
-            max = 40
-            progress = 27
+            max = 100
+            progress = 50
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val pct = 50 + p
-                    swingLabel.text = "ROI 스윙 기준: $pct%"
-                    onSwingYChanged(pct / 100f)
+                    swingLabel.text = "존 내 타격 위치: $p%"
+                    onSwingYChanged(p / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
