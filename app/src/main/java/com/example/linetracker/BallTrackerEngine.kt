@@ -57,8 +57,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
     // Strike-zone edges are normalized against the full screen, matching the in-game box.
     var strikeZoneRatio = RectF(0.4505f, 0.4105f, 0.5508f, 0.6312f)
-    // Impact line is normalized within the ROI.
-    var swingTriggerYRatio = 0.77f
+    // Impact line is normalized within the visible strike zone.
+    var swingTriggerYRatio = 0.50f
     // Estimated input latency used to schedule the tap after entering the impact gate.
     var latencyOffsetMs = 70L
     var sceneChanging = false
@@ -411,7 +411,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private fun detection(
         sample: Sample, left: Int, top: Int, width: Int, height: Int, allowSwing: Boolean
     ): BallDetectionResult {
-        val targetY = top + height * swingTriggerYRatio
+        val targetY = screenHeight * (strikeZoneRatio.top + strikeZoneRatio.height() * swingTriggerYRatio)
         val remainY = targetY - sample.y
         val eta = if (velocityY > 0f && remainY >= 0f) solveDownwardCrossingMs(remainY) else null
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
