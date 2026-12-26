@@ -101,19 +101,19 @@ class FloatingControlPanelView(
         controlRow.addView(stopBtn)
         addView(controlRow)
 
-        // 스윙 기준 높이 슬라이더 (50% ~ 70%)
+        // ROI 기준 스윙 높이 슬라이더 (50% ~ 90%)
         val swingLabel = TextView(context).apply {
-            text = "스윙 기준 높이: 60%"
+            text = "ROI 스윙 기준: 77%"
             setTextColor(Color.LTGRAY)
             textSize = 12f
         }
         val swingSeek = SeekBar(context).apply {
-            max = 20
-            progress = 10
+            max = 40
+            progress = 27
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val pct = 50 + p
-                    swingLabel.text = "스윙 기준 높이: $pct%"
+                    swingLabel.text = "ROI 스윙 기준: $pct%"
                     onSwingYChanged(pct / 100f)
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -242,7 +242,7 @@ class FloatingControlPanelView(
             } else if (analysis.status == "NO_BRIGHT_COMPONENT") {
                 infoText.text = "공 후보 생성 안 됨\n밝은 후보 ${analysis.brightComponents + analysis.localPeakComponents}개"
             } else if (analysis.status == "CANDIDATES_REJECTED") {
-                infoText.text = "후보 생성 후 전부 탈락\n경계 ${analysis.rejectedBoundary} · 크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
+                infoText.text = "밝은 후보는 있으나 필터 탈락\n경계 ${analysis.rejectedBoundary} · 크기 ${analysis.rejectedSmall + analysis.rejectedLarge} · 모양 ${analysis.rejectedElongated + analysis.rejectedShape} · 대비 ${analysis.rejectedContrast}"
             } else if (result == null) {
                 infoText.text = "현재 프레임 분석 대기\n릴리스 방향 조건을 만족하는 후보 탐색 중"
             } else {

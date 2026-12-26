@@ -54,10 +54,10 @@ data class CandidateStageReport(
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
-    var roiRatio = RectF(0.36f, 0.05f, 0.64f, 0.82f)
-    var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
-    // Strike zone and impact line use screen-normalized coordinates.
-    var swingTriggerYRatio = 0.60f
+    var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
+    var strikeZoneRatio = RectF(0.19f, 0.38f, 0.81f, 0.86f)
+    // Impact line is normalized within the ROI.
+    var swingTriggerYRatio = 0.77f
     // Estimated input latency used to schedule the tap after entering the impact gate.
     var latencyOffsetMs = 70L
     var sceneChanging = false
@@ -246,10 +246,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                 val core = Mat(gray, box)
                                 val coreMean = try { Core.mean(core).`val`[0] } finally { core.release() }
                                 val contrast = coreMean - if (n > 0) sum / n else coreMean
-                                // Motion support is evidence, not a hard gate: small or
-                                // white-on-white balls may occupy too few changed pixels.
-                                // Static low-contrast specks still fail; motion-confirmed
-                                // candidates proceed to the downward two-frame association.
+                                // Motion support is evidence, not a hard gate: a tiny or
+                                // white-on-white ball can occupy too few changed pixels.
+                                // Static low-contrast specks still fail; moving low-contrast
+                                // candidates remain available for the two-frame trajectory gate.
                                 if (contrast < 2.0 && support < 0.08) {
                                     contrastRejected++; reason = "LOW_LOCAL_CONTRAST"
                                 } else {
@@ -289,8 +289,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     hypot((it.x - selected.x).toDouble(), (it.y - selected.y).toDouble()) < 0.5)
             }.sortedWith(compareByDescending<CandidateEvidence> { it.selected }
                 .thenByDescending { it.outcome == "SURVIVED" }.thenByDescending { it.score }).take(20)
-            val reportStatus = if (ranked.isEmpty() &&
-                (whiteContours.isNotEmpty() || peakContours.isNotEmpty())) {
+            val reportStatus = if (ranked.isEmpty() && (whiteContours.isNotEmpty() || peakContours.isNotEmpty())) {
                 "CANDIDATES_REJECTED"
             } else choice.status
             candidateReport = CandidateStageReport(
@@ -301,7 +300,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 if (lastObserved != null) accelerationY.toDouble() else null,
                 stallFrames, ranked.size, reportStatus, reportEvidence
             )
-            return selected?.let { detection(it, allowSwing) }
+            return selected?.let { detection(it, left, top, width, height, allowSwing) }
         } finally {
             // Advance the two-frame luma history even while the camera is idle.
             if (!gray.empty()) {
@@ -393,14 +392,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     private fun detection(
-        sample: Sample, allowSwing: Boolean
+        sample: Sample, left: Int, top: Int, width: Int, height: Int, allowSwing: Boolean
     ): BallDetectionResult {
-        val targetY = screenHeight * swingTriggerYRatio
+        val targetY = top + height * swingTriggerYRatio
         val remainY = targetY - sample.y
         val eta = if (velocityY > 0f && remainY >= 0f) solveDownwardCrossingMs(remainY) else null
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
-        val xNorm = impactX / screenWidth
-        val yNorm = targetY / screenHeight
+        val xNorm = (impactX - left) / width
+        val yNorm = (targetY - top) / height
         val strike = eta != null && xNorm in strikeZoneRatio.left..strikeZoneRatio.right &&
             yNorm in strikeZoneRatio.top..strikeZoneRatio.bottom
         val trigger = allowSwing && strike && eta != null && eta <= 65.0 && !swingTriggered

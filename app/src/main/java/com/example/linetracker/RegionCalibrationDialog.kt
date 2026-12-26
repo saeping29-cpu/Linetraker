@@ -58,7 +58,7 @@ object RegionCalibrationDialog {
                 }
             }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                onApply(RectF(0.36f, 0.05f, 0.64f, 0.82f))
+                onApply(RectF(0.36f, 0.19f, 0.64f, 0.92f))
                 dialog.dismiss()
             }
         }

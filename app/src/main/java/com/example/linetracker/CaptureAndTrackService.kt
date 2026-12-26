@@ -57,8 +57,9 @@ class CaptureAndTrackService : Service() {
     private fun updateCamera(now: Long, cells: Int, changed: Int): CameraDecision {
         if (state == CameraState.PITCH_WINDOW) {
             val elapsed = now - pitchStartedMs
-            // Keep the pitch gate open through windup, release, and ball flight.
-            // Ignore an early animation change; close only on a late camera cut.
+            // Keep the pitch gate open through the windup, release, and ball flight.
+            // A camera transition is only trusted after the first 1.4 s, when the
+            // pitch should already be at the plate or transitioning to the result view.
             val cut = elapsed >= 1_400L && changed >= 45
             if (cut || elapsed >= 1_800L) {
                 state = CameraState.STANDBY
@@ -82,7 +83,8 @@ class CaptureAndTrackService : Service() {
             zoneVisibleSinceMs = -1L
             return CameraDecision(started = true)
         }
-        // Three stable colored cells are enough to arm the UI cue at tablet resolution.
+        // Three stable colored cells are enough to arm the cue; requiring five
+        // made the batting window disappear on partially occluded/low-res UI.
         if (cells >= 3) {
             if (zoneVisibleSinceMs < 0L) zoneVisibleSinceMs = now
             state = CameraState.ZONE_UI_VISIBLE
@@ -131,6 +133,8 @@ class CaptureAndTrackService : Service() {
         val latest = latestHud.getAndSet(null)
         pendingHud.set(false)
         if (isTrackingActive && latest != null) {
+            // Keep the configured ROI and strike-zone guides visible in every camera state.
+            hudView.showRoiGuide = true
             hudView.updateDetection(latest.first)
         }
     }
@@ -149,26 +153,26 @@ class CaptureAndTrackService : Service() {
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
-        val originalDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
-        val changedDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
+        val oldDefault = android.graphics.RectF(0.41f, 0.30f, 0.59f, 0.75f)
+        val newDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
         val hasSavedRegion = prefs.contains("left") && prefs.contains("top") &&
             prefs.contains("right") && prefs.contains("bottom")
         val savedRegion = android.graphics.RectF(
-            prefs.getFloat("left", originalDefault.left), prefs.getFloat("top", originalDefault.top),
-            prefs.getFloat("right", originalDefault.right), prefs.getFloat("bottom", originalDefault.bottom)
+            prefs.getFloat("left", oldDefault.left), prefs.getFloat("top", oldDefault.top),
+            prefs.getFloat("right", oldDefault.right), prefs.getFloat("bottom", oldDefault.bottom)
         )
-        // Restore only the complete default written by the previous revision.
-        // Preserve all other saved calibrations.
+        // Only migrate complete historical defaults. Preserve calibrated regions.
         fun matches(a: android.graphics.RectF, b: android.graphics.RectF): Boolean =
             kotlin.math.abs(a.left - b.left) < 0.002f &&
                 kotlin.math.abs(a.top - b.top) < 0.002f &&
                 kotlin.math.abs(a.right - b.right) < 0.002f &&
                 kotlin.math.abs(a.bottom - b.bottom) < 0.002f
-        val restore = hasSavedRegion && matches(savedRegion, changedDefault)
-        val region = if (!hasSavedRegion || restore) originalDefault else savedRegion
-        if (restore) prefs.edit()
-            .putFloat("left", originalDefault.left).putFloat("top", originalDefault.top)
-            .putFloat("right", originalDefault.right).putFloat("bottom", originalDefault.bottom).apply()
+        val priorDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
+        val migrate = hasSavedRegion && (matches(savedRegion, oldDefault) || matches(savedRegion, priorDefault))
+        val region = if (!hasSavedRegion || migrate) newDefault else savedRegion
+        if (migrate) prefs.edit()
+            .putFloat("left", newDefault.left).putFloat("top", newDefault.top)
+            .putFloat("right", newDefault.right).putFloat("bottom", newDefault.bottom).apply()
         if (region.left >= 0 && region.top >= 0 && region.right <= 1 && region.bottom <= 1 &&
             region.width() >= 0.05f && region.height() >= 0.05f) trackerEngine.roiRatio = region
 
@@ -242,7 +246,7 @@ class CaptureAndTrackService : Service() {
                 }
                 latestHud.set(null)
                 hudView.updateDetection(null)
-                hudView.visibility = android.view.View.VISIBLE
+                hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
                 isTrackingActive = active
             },
             onSwingYChanged = { ratio ->
@@ -325,7 +329,8 @@ class CaptureAndTrackService : Service() {
                         trackingEnabled = active, externalStatus = cameraState,
                         sceneChange = decision.cut
                     )
-                    recordFrame(rgbaMat, detection, cameraState == CameraState.ZONE_UI_VISIBLE.name, scene.coloredCells, scene.changed)
+                    recordFrame(rgbaMat, detection, cameraState == CameraState.ZONE_UI_VISIBLE.name,
+                        scene.coloredCells, scene.changed)
                     detection
                 } finally { rgbaMat.release() }
                 frameCount++
