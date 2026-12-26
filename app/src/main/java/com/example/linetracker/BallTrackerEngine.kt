@@ -70,7 +70,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     private data class Sample(
         val x: Float, val y: Float, val r: Float, val quality: Double,
-        val source: String, val motionSupport: Double
+        val source: String, val motionSupport: Double, val compactness: Double
     )
     private data class Choice(val sample: Sample?, val status: String, val rejected: Int = 0, val distance: Double? = null)
 
@@ -258,7 +258,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                     val penalty = if (rNorm > 0.032f) (rNorm - 0.032f) * 20.0 else 0.0
                                     val lowMotionPenalty = if (support < 0.22) 0.12 else 0.0
                                     score = roundness + minOf(contrast / 80.0, 1.0) + support * 0.45 - penalty - lowMotionPenalty
-                                    val sample = Sample(left + cx, top + cy, radius[0], score, source, support)
+                                    val sample = Sample(left + cx, top + cy, radius[0], score, source, support, roundness)
                                     val duplicate = survivors.any {
                                         hypot((it.x - sample.x).toDouble(), (it.y - sample.y).toDouble()) <= maxOf(it.r, sample.r) * 0.8
                                     }
@@ -333,13 +333,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val match = candidates.filter {
                 val dx = it.x - px
                 val dy = it.y - py
-                abs(dx) <= 45f && dy in -28f..135f && it.y - active.y >= -2f
+                isBallLike(it, width) && abs(dx) <= 45f && dy in -28f..135f && it.y - active.y >= -2f
             }.minByOrNull {
                 hypot((it.x - px).toDouble(), (it.y - py).toDouble()) - it.quality * 3.0
             }
             if (match == null) {
-                // A missing frame cannot provide a consecutive stall measurement.
-                stallFrames = 0
+                // Do not hold a stale jersey/background lock for the full 350 ms.
+                // Re-seed from the next pair of current-frame candidates instead.
+                clearTrack()
                 return Choice(null, "TRACK_DISCONTINUITY_REJECTED", candidates.size)
             }
             val distance = hypot((match.x - active.x).toDouble(), (match.y - active.y).toDouble())
@@ -367,12 +368,20 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             for (previous in previousFrameCandidates) {
                 val xNorm = (previous.x - left) / width
                 val yNorm = (previous.y - top) / height
-                if (xNorm !in 0.24f..0.76f || yNorm !in 0.04f..0.44f) continue
+                // The candidate may first become visible in the strike zone or
+                // below it after the batting camera changes. Keep the seed in the
+                // central flight corridor without requiring a high release point.
+                if (!isBallLike(previous, width) || xNorm !in 0.20f..0.80f || yNorm !in 0.08f..0.84f) continue
                 for (current in candidates) {
+                    val currentXNorm = (current.x - left) / width
+                    val currentYNorm = (current.y - top) / height
+                    if (!isBallLike(current, width) || currentXNorm !in 0.20f..0.80f || currentYNorm !in 0.08f..0.88f) continue
                     val vx = (current.x - previous.x) / dt
                     val vy = (current.y - previous.y) / dt
-                    if (vy !in 0.18f..2.30f || abs(vx) > vy * 1.15f + 0.12f) continue
-                    val score = previous.quality + current.quality
+                    if (vy !in 0.16f..5.50f || abs(vx) > vy * 1.15f + 0.12f) continue
+                    val score = previous.quality + current.quality +
+                        (previous.motionSupport + current.motionSupport) * 0.35 +
+                        (previous.compactness + current.compactness) * 0.25
                     if (score > bestScore) {
                         bestScore = score
                         best = previous to current
@@ -390,6 +399,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             }
         }
         return Choice(null, if (candidates.isEmpty()) "NO_BRIGHT_COMPONENT" else "RELEASE_SEED_REJECTED", candidates.size)
+    }
+
+    private fun isBallLike(sample: Sample, roiWidth: Int): Boolean {
+        // At the recorded ROI scale the ball is a small compact spot. This rejects
+        // most jersey patches and UI blobs while retaining a little blur margin.
+        val maxRadius = (roiWidth * 0.045f).coerceAtLeast(7f)
+        return sample.r <= maxRadius && sample.compactness >= 0.30 && sample.motionSupport >= 0.12
     }
 
     private fun detection(
