@@ -55,7 +55,8 @@ data class CandidateStageReport(
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
     var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
-    var strikeZoneRatio = RectF(0.19f, 0.38f, 0.81f, 0.86f)
+    // Strike-zone edges are normalized against the full screen, matching the in-game box.
+    var strikeZoneRatio = RectF(0.263f, 0.283f, 0.739f, 0.745f)
     // Impact line is normalized within the ROI.
     var swingTriggerYRatio = 0.77f
     // Estimated input latency used to schedule the tap after entering the impact gate.
@@ -398,8 +399,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val remainY = targetY - sample.y
         val eta = if (velocityY > 0f && remainY >= 0f) solveDownwardCrossingMs(remainY) else null
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
-        val xNorm = (impactX - left) / width
-        val yNorm = (targetY - top) / height
+        val xNorm = impactX / screenWidth
+        val yNorm = targetY / screenHeight
         val strike = eta != null && xNorm in strikeZoneRatio.left..strikeZoneRatio.right &&
             yNorm in strikeZoneRatio.top..strikeZoneRatio.bottom
         val trigger = allowSwing && strike && eta != null && eta <= 65.0 && !swingTriggered
