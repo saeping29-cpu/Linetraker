@@ -139,7 +139,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     Core.absdiff(gray, lumaPrev2, diff2)
                     Core.max(diff1, diff2, motion)
                 } else diff1.copyTo(motion)
-                Imgproc.threshold(motion, motion, 23.0, 255.0, Imgproc.THRESH_BINARY)
+                Imgproc.threshold(motion, motion, 16.0, 255.0, Imgproc.THRESH_BINARY)
             }
             if (!trackingEnabled || sceneChange || historyFrames == 0) {
                 clearTrack()
@@ -246,14 +246,17 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                 val core = Mat(gray, box)
                                 val coreMean = try { Core.mean(core).`val`[0] } finally { core.release() }
                                 val contrast = coreMean - if (n > 0) sum / n else coreMean
-                                if (support < 0.22) {
-                                    reason = "LOW_MOTION_SUPPORT"
-                                } else if (contrast < 2.0) {
+                                // Motion support is evidence, not a hard gate: small or
+                                // white-on-white balls may occupy too few changed pixels.
+                                // Static low-contrast specks still fail; motion-confirmed
+                                // candidates proceed to the downward two-frame association.
+                                if (contrast < 2.0 && support < 0.08) {
                                     contrastRejected++; reason = "LOW_LOCAL_CONTRAST"
                                 } else {
                                     val rNorm = radius[0] / screenWidth
                                     val penalty = if (rNorm > 0.032f) (rNorm - 0.032f) * 20.0 else 0.0
-                                    score = roundness + minOf(contrast / 80.0, 1.0) + support * 0.45 - penalty
+                                    val lowMotionPenalty = if (support < 0.22) 0.12 else 0.0
+                                    score = roundness + minOf(contrast / 80.0, 1.0) + support * 0.45 - penalty - lowMotionPenalty
                                     val sample = Sample(left + cx, top + cy, radius[0], score, source, support)
                                     val duplicate = survivors.any {
                                         hypot((it.x - sample.x).toDouble(), (it.y - sample.y).toDouble()) <= maxOf(it.r, sample.r) * 0.8
@@ -261,7 +264,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                     if (duplicate) {
                                         outcome = "DUPLICATE"; reason = "SAME_LOCATION"
                                     } else {
-                                        survivors.add(sample); outcome = "SURVIVED"
+                                        survivors.add(sample)
+                                        outcome = "SURVIVED"
+                                        if (support < 0.22) reason = "LOW_MOTION_SOFT_PENALTY"
+                                        else if (contrast < 2.0) reason = "LOW_CONTRAST_MOTION_CONFIRMED"
                                     }
                                 }
                             }
@@ -283,13 +289,17 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     hypot((it.x - selected.x).toDouble(), (it.y - selected.y).toDouble()) < 0.5)
             }.sortedWith(compareByDescending<CandidateEvidence> { it.selected }
                 .thenByDescending { it.outcome == "SURVIVED" }.thenByDescending { it.score }).take(20)
+            val reportStatus = if (ranked.isEmpty() &&
+                (whiteContours.isNotEmpty() || peakContours.isNotEmpty())) {
+                "CANDIDATES_REJECTED"
+            } else choice.status
             candidateReport = CandidateStageReport(
                 whiteContours.size, peakContours.size, small, boundary, large, elongated,
                 shape, contrastRejected, choice.rejected, choice.distance, 45.0,
                 if (lastObserved != null) velocityX.toDouble() else null,
                 if (lastObserved != null) velocityY.toDouble() else null,
                 if (lastObserved != null) accelerationY.toDouble() else null,
-                stallFrames, ranked.size, choice.status, reportEvidence
+                stallFrames, ranked.size, reportStatus, reportEvidence
             )
             return selected?.let { detection(it, allowSwing) }
         } finally {

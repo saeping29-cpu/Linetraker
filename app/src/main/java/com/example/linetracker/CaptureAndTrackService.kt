@@ -57,8 +57,10 @@ class CaptureAndTrackService : Service() {
     private fun updateCamera(now: Long, cells: Int, changed: Int): CameraDecision {
         if (state == CameraState.PITCH_WINDOW) {
             val elapsed = now - pitchStartedMs
-            val cut = elapsed >= 120L && changed >= 45
-            if (cut || elapsed >= 680L) {
+            // Keep the pitch gate open through windup, release, and ball flight.
+            // Ignore an early animation change; close only on a late camera cut.
+            val cut = elapsed >= 1_400L && changed >= 45
+            if (cut || elapsed >= 1_800L) {
                 state = CameraState.STANDBY
                 armedForPitch = false
                 zoneVisibleSinceMs = -1L
@@ -80,7 +82,8 @@ class CaptureAndTrackService : Service() {
             zoneVisibleSinceMs = -1L
             return CameraDecision(started = true)
         }
-        if (cells >= 5) {
+        // Three stable colored cells are enough to arm the UI cue at tablet resolution.
+        if (cells >= 3) {
             if (zoneVisibleSinceMs < 0L) zoneVisibleSinceMs = now
             state = CameraState.ZONE_UI_VISIBLE
             if (now - zoneVisibleSinceMs >= 180L) armedForPitch = true
@@ -322,7 +325,7 @@ class CaptureAndTrackService : Service() {
                         trackingEnabled = active, externalStatus = cameraState,
                         sceneChange = decision.cut
                     )
-                    recordFrame(rgbaMat, detection, scene.coloredCells >= 5, scene.coloredCells, scene.changed)
+                    recordFrame(rgbaMat, detection, cameraState == CameraState.ZONE_UI_VISIBLE.name, scene.coloredCells, scene.changed)
                     detection
                 } finally { rgbaMat.release() }
                 frameCount++
