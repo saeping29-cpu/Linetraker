@@ -8,7 +8,7 @@ class BallOverlayHudView(context: Context) : View(context) {
 
     var showRoiGuide = true
     var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
-    var strikeZoneRatio = RectF(0.19f, 0.38f, 0.81f, 0.86f)
+    var strikeZoneRatio = RectF(0.263f, 0.283f, 0.739f, 0.745f)
     var swingTriggerYRatio = 0.77f
 
     private var currentDetection: BallDetectionResult? = null
@@ -71,10 +71,10 @@ class BallOverlayHudView(context: Context) : View(context) {
                 w * roiRatio.right, h * roiRatio.bottom,
                 roiPaint
             )
-            val zoneLeft = w * (roiRatio.left + roiRatio.width() * strikeZoneRatio.left)
-            val zoneRight = w * (roiRatio.left + roiRatio.width() * strikeZoneRatio.right)
-            val zoneTop = h * (roiRatio.top + roiRatio.height() * strikeZoneRatio.top)
-            val zoneBottom = h * (roiRatio.top + roiRatio.height() * strikeZoneRatio.bottom)
+            val zoneLeft = w * strikeZoneRatio.left
+            val zoneRight = w * strikeZoneRatio.right
+            val zoneTop = h * strikeZoneRatio.top
+            val zoneBottom = h * strikeZoneRatio.bottom
             canvas.drawRect(zoneLeft, zoneTop, zoneRight, zoneBottom, szPaint)
             val swingY = h * (roiRatio.top + roiRatio.height() * swingTriggerYRatio)
             canvas.drawLine(zoneLeft, swingY, zoneRight, swingY, swingLinePaint)
