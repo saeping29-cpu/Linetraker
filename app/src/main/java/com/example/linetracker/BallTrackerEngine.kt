@@ -56,7 +56,7 @@ data class CandidateStageReport(
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
     var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
     // Strike-zone edges are normalized against the full screen, matching the in-game box.
-    var strikeZoneRatio = RectF(0.263f, 0.283f, 0.739f, 0.745f)
+    var strikeZoneRatio = RectF(0.4505f, 0.4105f, 0.5508f, 0.6312f)
     // Impact line is normalized within the ROI.
     var swingTriggerYRatio = 0.77f
     // Estimated input latency used to schedule the tap after entering the impact gate.
