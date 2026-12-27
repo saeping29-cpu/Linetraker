@@ -557,4 +557,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         candidateCount = 0
         candidateReport = CandidateStageReport(status = status)
     }
+
+    fun close() {
+        clearTrack()
+        clearHistory()
+    }
 }
