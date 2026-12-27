@@ -4,17 +4,12 @@ import android.graphics.RectF
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
-import org.opencv.core.MatOfPoint
-import org.opencv.core.MatOfPoint2f
-import org.opencv.core.Point
 import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.sqrt
 
 data class BallDetectionResult(
     val x: Float, val y: Float, val radius: Float,
@@ -22,7 +17,8 @@ data class BallDetectionResult(
     val predictedImpactX: Float, val predictedImpactY: Float,
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false,
     val isCurrentFrameCandidate: Boolean = false,
-    val swingDelayMs: Long = 0L
+    val swingDelayMs: Long = 0L,
+    val isTrackConfirmed: Boolean = false
 )
 
 data class CandidateEvidence(
@@ -53,13 +49,18 @@ data class CandidateStageReport(
     val candidates: List<CandidateEvidence> = emptyList()
 )
 
+/**
+ * Small-object detector for low-resolution game capture.
+ *
+ * Candidate proposals are intentionally high-recall. A single observation is
+ * shown as a yellow candidate; two spatially consistent moving observations
+ * confirm a track. Only a confirmed observation may schedule a swing.
+ */
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
     var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
-    // Strike-zone edges are normalized against the full screen, matching the in-game box.
+    // Keep the calibrated in-game strike-zone guide unchanged.
     var strikeZoneRatio = RectF(0.4505f, 0.4105f, 0.5508f, 0.6312f)
-    // Impact line is normalized within the visible strike zone.
     var swingTriggerYRatio = 0.50f
-    // Estimated input latency used to schedule the tap after entering the impact gate.
     var latencyOffsetMs = 70L
     var sceneChanging = false
         private set
@@ -70,9 +71,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     private data class Sample(
         val x: Float, val y: Float, val r: Float, val quality: Double,
-        val source: String, val motionSupport: Double, val compactness: Double
+        val source: String, val motionSupport: Double, val compactness: Double,
+        val contrast: Double
     )
-    private data class Choice(val sample: Sample?, val status: String, val rejected: Int = 0, val distance: Double? = null)
+    private data class Choice(
+        val sample: Sample?, val status: String,
+        val rejected: Int = 0, val distance: Double? = null, val gate: Double? = null
+    )
 
     private var lumaPrev1 = Mat()
     private var lumaPrev2 = Mat()
@@ -84,14 +89,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var previousFrameCandidatesAtMs = 0L
     private var velocityX = 0f
     private var velocityY = 0f
-    private var accelerationY = INITIAL_AY
+    private var missedFrames = 0
     private var stallFrames = 0
     private var swingTriggered = false
-    private val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
-    private val scale = (screenWidth / 960.0).coerceIn(0.5, 3.0)
 
     companion object {
-        private const val INITIAL_AY = 0.0018f
+        private const val MIN_PAIR_DT_MS = 12f
+        private const val MAX_PAIR_DT_MS = 150f
+        private const val MAX_TRACK_GAP_MS = 260f
     }
 
     fun processFrame(
@@ -125,53 +130,60 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val diff2 = Mat()
         val rgb = Mat()
         val hsv = Mat()
-        val white = Mat()
+        val brightMask = Mat()
         val topHat = Mat()
         val peakMask = Mat()
-        val hierarchy = Mat()
-        val whiteContours = ArrayList<MatOfPoint>()
-        val peakContours = ArrayList<MatOfPoint>()
+        val combinedMask = Mat()
+        val motionMask = Mat()
+        val movingBrightMask = Mat()
         try {
+            // Do not blur or open the image before proposing candidates. At this
+            // capture size those operations erase a 1–4 px baseball.
             Imgproc.cvtColor(roi, gray, Imgproc.COLOR_RGBA2GRAY)
-            Imgproc.GaussianBlur(gray, gray, Size(3.0, 3.0), 0.0)
             if (historyFrames >= 1) {
                 Core.absdiff(gray, lumaPrev1, diff1)
                 if (historyFrames >= 2) {
                     Core.absdiff(gray, lumaPrev2, diff2)
                     Core.max(diff1, diff2, motion)
                 } else diff1.copyTo(motion)
-                Imgproc.threshold(motion, motion, 16.0, 255.0, Imgproc.THRESH_BINARY)
+                Imgproc.threshold(motion, motion, 12.0, 255.0, Imgproc.THRESH_BINARY)
             }
             if (!trackingEnabled || sceneChange || historyFrames == 0) {
                 clearTrack()
-                candidateReport = CandidateStageReport(status = if (sceneChange) "SCENE_CHANGE" else externalStatus)
+                candidateReport = CandidateStageReport(
+                    status = if (sceneChange) "SCENE_CHANGE" else externalStatus
+                )
                 return null
             }
 
             Imgproc.cvtColor(roi, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-            Core.inRange(hsv, Scalar(0.0, 0.0, 155.0), Scalar(180.0, 105.0, 255.0), white)
-            Imgproc.morphologyEx(white, white, Imgproc.MORPH_OPEN, kernel)
-            val kernelSize = (9.0 * scale).toInt().coerceIn(7, 25).let { if (it % 2 == 0) it + 1 else it }
-            val localKernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(kernelSize.toDouble(), kernelSize.toDouble()))
+            // Broad white/gray range: screen capture compression changes both hue
+            // and brightness, so color is proposal evidence rather than identity.
+            Core.inRange(hsv, Scalar(0.0, 0.0, 138.0), Scalar(180.0, 165.0, 255.0), brightMask)
+
+            // Two complementary proposal maps catch bright balls and small local
+            // highlights without depending on a single fixed object size.
+            val localKernel = Imgproc.getStructuringElement(
+                Imgproc.MORPH_ELLIPSE,
+                Size( ninePixelKernel(width).toDouble(), ninePixelKernel(width).toDouble())
+            )
             try {
                 Imgproc.morphologyEx(gray, topHat, Imgproc.MORPH_TOPHAT, localKernel)
             } finally { localKernel.release() }
-            Imgproc.threshold(topHat, peakMask, 14.0, 255.0, Imgproc.THRESH_BINARY)
-            Core.bitwise_and(peakMask, white, peakMask)
-            val whiteInput = white.clone()
-            val peakInput = peakMask.clone()
-            try {
-                Imgproc.findContours(whiteInput, whiteContours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-                Imgproc.findContours(peakInput, peakContours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-            } finally { whiteInput.release(); peakInput.release() }
+            Imgproc.threshold(topHat, peakMask, 10.0, 255.0, Imgproc.THRESH_BINARY)
+            Core.bitwise_or(brightMask, peakMask, combinedMask)
+            Imgproc.threshold(motion, motionMask, 1.0, 255.0, Imgproc.THRESH_BINARY)
+            Core.bitwise_and(combinedMask, motionMask, movingBrightMask)
 
-            val maskBytes = ByteArray(width * height)
-            motion.get(0, 0, maskBytes)
             val grayBytes = ByteArray(width * height)
             gray.get(0, 0, grayBytes)
-            val survivors = ArrayList<Sample>()
+            val motionBytes = ByteArray(width * height)
+            motionMask.get(0, 0, motionBytes)
+            val samples = ArrayList<Sample>()
             val evidence = ArrayList<CandidateEvidence>()
+            var brightComponents = 0
+            var peakComponents = 0
             var small = 0
             var boundary = 0
             var large = 0
@@ -179,8 +191,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             var shape = 0
             var contrastRejected = 0
 
-            fun supportAt(cx: Float, cy: Float, radius: Float): Double {
-                val r = maxOf(2f, radius * 1.5f)
+            fun motionSupportAt(cx: Float, cy: Float, radius: Float): Double {
+                val r = maxOf(2f, radius * 1.8f)
                 val x0 = (cx - r).toInt().coerceAtLeast(0)
                 val x1 = (cx + r).toInt().coerceAtMost(width - 1)
                 val y0 = (cy - r).toInt().coerceAtLeast(0)
@@ -192,118 +204,165 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     val dy = y - cy
                     if (dx * dx + dy * dy <= r * r) {
                         total++
-                        if (maskBytes[y * width + x].toInt() != 0) moving++
+                        if ((motionBytes[y * width + x].toInt() and 255) > 0) moving++
                     }
                 }
                 return if (total == 0) 0.0 else moving.toDouble() / total
             }
 
-            fun inspect(contours: List<MatOfPoint>, source: String) {
-                for (contour in contours) {
-                    val area = Imgproc.contourArea(contour)
-                    val box = Imgproc.boundingRect(contour)
-                    if (box.width <= 0 || box.height <= 0) continue
-                    val points = MatOfPoint2f(*contour.toArray())
-                    try {
-                        val center = Point()
-                        val radius = FloatArray(1)
-                        Imgproc.minEnclosingCircle(points, center, radius)
-                        val cx = center.x.toFloat()
-                        val cy = center.y.toFloat()
-                        val marginX = width * 0.025f
-                        val marginY = height * 0.025f
-                        val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height)
+            fun inspect(mask: Mat, source: String) {
+                val labels = Mat()
+                val stats = Mat()
+                val centroids = Mat()
+                try {
+                    val count = Imgproc.connectedComponentsWithStats(
+                        mask, labels, stats, centroids, 8, CvType.CV_32S
+                    )
+                    if (source == "BRIGHT") brightComponents += (count - 1).coerceAtLeast(0)
+                    else if (source == "LOCAL_PEAK") peakComponents += (count - 1).coerceAtLeast(0)
+                    val labelIds = IntArray(width * height)
+                    labels.get(0, 0, labelIds)
+                    val statValues = DoubleArray(count * 5)
+                    val centroidValues = DoubleArray(count * 2)
+                    stats.get(0, 0, statValues)
+                    centroids.get(0, 0, centroidValues)
+                    for (label in 1 until count) {
+                        val statOffset = label * 5
+                        val x = statValues[statOffset + Imgproc.CC_STAT_LEFT].toInt()
+                        val y = statValues[statOffset + Imgproc.CC_STAT_TOP].toInt()
+                        val w = statValues[statOffset + Imgproc.CC_STAT_WIDTH].toInt()
+                        val h = statValues[statOffset + Imgproc.CC_STAT_HEIGHT].toInt()
+                        val area = statValues[statOffset + Imgproc.CC_STAT_AREA].toInt()
+                        if (w <= 0 || h <= 0 || area <= 0) continue
+                        val centroidOffset = label * 2
+                        val cx = centroidValues[centroidOffset].toFloat()
+                        val cy = centroidValues[centroidOffset + 1].toFloat()
+                        val maxDim = maxOf(w, h)
+                        val minDim = minOf(w, h).coerceAtLeast(1)
+                        val aspect = maxDim.toFloat() / minDim
+                        val radius = maxOf(1f, maxDim * 0.5f)
                         var reason = ""
+                        var outcome = "SURVIVED"
                         var score = 0.0
                         var support = 0.0
-                        var outcome = "REJECTED"
-                        if (cx - radius[0] < marginX || cy - radius[0] < marginY ||
-                            cx + radius[0] > width - marginX || cy + radius[0] > height - marginY) {
-                            boundary++; reason = "ROI_EDGE_MARGIN"
-                        } else if (area < maxOf(2.0, 3.0 * scale * scale)) {
-                            small++; reason = "AREA_TOO_SMALL"
-                        } else if (area > 260.0 * scale * scale) {
-                            large++; reason = "LARGE_BRIGHT_REGION"
-                        } else if (aspect > 2.2) {
-                            elongated++; reason = "ELONGATED"
-                        } else {
-                            val perimeter = Imgproc.arcLength(points, true)
-                            val roundness = if (perimeter > 0.0) 4.0 * PI * area / (perimeter * perimeter) else 0.0
-                            if (roundness < 0.28) {
-                                shape++; reason = "SHAPE_NOT_COMPACT"
-                            } else {
-                                support = supportAt(cx, cy, radius[0])
-                                val pad = maxOf(2, (radius[0] * 1.5f).toInt())
-                                var sum = 0.0
-                                var n = 0
-                                for (y in (box.y - pad).coerceAtLeast(0) until (box.y + box.height + pad).coerceAtMost(height)) {
-                                    for (x in (box.x - pad).coerceAtLeast(0) until (box.x + box.width + pad).coerceAtMost(width)) {
-                                        if (x < box.x || x >= box.x + box.width || y < box.y || y >= box.y + box.height) {
-                                            sum += (grayBytes[y * width + x].toInt() and 255)
-                                            n++
+                        var contrast = 0.0
+                        val maxCandidateDim = maxOf(18, (width * 0.075f).toInt())
+                        when {
+                            cx < 1f || cy < 1f || cx >= width - 1f || cy >= height - 1f -> {
+                                boundary++; outcome = "REJECTED"; reason = "ROI_EDGE"
+                            }
+                            area < 1 -> {
+                                small++; outcome = "REJECTED"; reason = "AREA_TOO_SMALL"
+                            }
+                            maxDim > maxCandidateDim -> {
+                                large++; outcome = "REJECTED"; reason = "OBJECT_TOO_LARGE"
+                            }
+                            aspect > 3.6f -> {
+                                elongated++; outcome = "REJECTED"; reason = "ELONGATED_UI_OR_EDGE"
+                            }
+                            else -> {
+                                val boxArea = (w * h).coerceAtLeast(1)
+                                val fill = (area.toDouble() / boxArea).coerceIn(0.0, 1.0)
+                                // A soft compactness score preserves blurred balls and
+                                // partial occlusions; it no longer vetoes them outright.
+                                val compactness = ((fill / 0.78).coerceAtMost(1.0) * 0.75 + 0.25)
+                                    .coerceIn(0.25, 1.0)
+                                val pad = maxOf(2, radius.toInt() * 2)
+                                var coreSum = 0.0
+                                var coreCount = 0
+                                var ringSum = 0.0
+                                var ringCount = 0
+                                for (yy in (y - pad).coerceAtLeast(0)..(y + h + pad - 1).coerceAtMost(height - 1)) {
+                                    for (xx in (x - pad).coerceAtLeast(0)..(x + w + pad - 1).coerceAtMost(width - 1)) {
+                                        val idx = yy * width + xx
+                                        val value = grayBytes[idx].toInt() and 255
+                                        if (labelIds[idx] == label) {
+                                            coreSum += value; coreCount++
+                                        } else {
+                                            ringSum += value; ringCount++
                                         }
                                     }
                                 }
-                                val core = Mat(gray, box)
-                                val coreMean = try { Core.mean(core).`val`[0] } finally { core.release() }
-                                val contrast = coreMean - if (n > 0) sum / n else coreMean
-                                // Motion support is evidence, not a hard gate: a tiny or
-                                // white-on-white ball can occupy too few changed pixels.
-                                // Static low-contrast specks still fail; moving low-contrast
-                                // candidates remain available for the two-frame trajectory gate.
-                                if (contrast < 2.0 && support < 0.08) {
-                                    contrastRejected++; reason = "LOW_LOCAL_CONTRAST"
+                                val coreMean = if (coreCount > 0) coreSum / coreCount else 0.0
+                                val ringMean = if (ringCount > 0) ringSum / ringCount else coreMean
+                                contrast = (coreMean - ringMean).coerceAtLeast(0.0)
+                                support = motionSupportAt(cx, cy, radius)
+                                val sizePenalty = if (maxDim > 10) (maxDim - 10) * 0.035 else 0.0
+                                val elongationPenalty = ((aspect - 1.5f).coerceAtLeast(0f) * 0.10).toDouble()
+                                score = compactness * 1.25 + (contrast / 50.0).coerceAtMost(1.35) +
+                                    support * 1.35 - sizePenalty - elongationPenalty
+                                val sample = Sample(
+                                    left + cx, top + cy, radius, score, source,
+                                    support, compactness, contrast
+                                )
+                                val duplicate = samples.any {
+                                    hypot((it.x - sample.x).toDouble(), (it.y - sample.y).toDouble()) <=
+                                        maxOf(3.0, (it.r + sample.r) * 0.7)
+                                }
+                                if (duplicate) {
+                                    outcome = "DUPLICATE"; reason = "SAME_LOCATION"
                                 } else {
-                                    val rNorm = radius[0] / screenWidth
-                                    val penalty = if (rNorm > 0.032f) (rNorm - 0.032f) * 20.0 else 0.0
-                                    val lowMotionPenalty = if (support < 0.22) 0.12 else 0.0
-                                    score = roundness + minOf(contrast / 80.0, 1.0) + support * 0.45 - penalty - lowMotionPenalty
-                                    val sample = Sample(left + cx, top + cy, radius[0], score, source, support, roundness)
-                                    val duplicate = survivors.any {
-                                        hypot((it.x - sample.x).toDouble(), (it.y - sample.y).toDouble()) <= maxOf(it.r, sample.r) * 0.8
-                                    }
-                                    if (duplicate) {
-                                        outcome = "DUPLICATE"; reason = "SAME_LOCATION"
-                                    } else {
-                                        survivors.add(sample)
-                                        outcome = "SURVIVED"
-                                        if (support < 0.22) reason = "LOW_MOTION_SOFT_PENALTY"
-                                        else if (contrast < 2.0) reason = "LOW_CONTRAST_MOTION_CONFIRMED"
-                                    }
+                                    samples.add(sample)
+                                    if (support < 0.06) reason = "MOTION_NOT_YET_CONFIRMED"
+                                    else if (aspect > 2.1f) reason = "MOTION_BLUR_SOFT_PENALTY"
+                                    else if (contrast < 2.0) reason = "LOW_CONTRAST_MOTION"
                                 }
                             }
                         }
-                        evidence.add(CandidateEvidence(left + cx, top + cy, radius[0], source, outcome, reason, score, motionSupport = support))
-                    } finally { points.release() }
+                        evidence.add(
+                            CandidateEvidence(left + cx, top + cy, radius, source, outcome,
+                                reason, score, motionSupport = support)
+                        )
+                    }
+                } finally {
+                    labels.release(); stats.release(); centroids.release()
                 }
             }
-            inspect(whiteContours, "BRIGHT")
-            inspect(peakContours, "LOCAL_PEAK")
-            val ranked = survivors.sortedByDescending { it.quality }
+
+            // The moving map comes first so a moving spot wins a duplicate tie.
+            inspect(movingBrightMask, "MOTION_BRIGHT")
+            inspect(brightMask, "BRIGHT")
+            inspect(peakMask, "LOCAL_PEAK")
+            val ranked = samples.sortedByDescending { it.quality }
             candidateCount = ranked.size
-            val choice = choose(ranked, timestampMs, left, top, width, height)
+            val choice = choose(ranked, timestampMs, width, height)
             previousFrameCandidates = ranked
             previousFrameCandidatesAtMs = timestampMs
             val selected = choice.sample
+            val provisional = if (selected == null) ranked
+                .asSequence()
+                .filter { isBallSized(it, width) && it.motionSupport >= 0.08 && inPitchCorridor(it) }
+                .maxByOrNull { it.quality + it.motionSupport * 0.8 }
+            else null
+            val marked = selected ?: provisional
             val reportEvidence = evidence.map {
-                it.copy(selected = selected != null && it.outcome == "SURVIVED" &&
-                    hypot((it.x - selected.x).toDouble(), (it.y - selected.y).toDouble()) < 0.5)
+                it.copy(selected = marked != null && it.outcome == "SURVIVED" &&
+                    hypot((it.x - marked.x).toDouble(), (it.y - marked.y).toDouble()) < 2.0)
             }.sortedWith(compareByDescending<CandidateEvidence> { it.selected }
-                .thenByDescending { it.outcome == "SURVIVED" }.thenByDescending { it.score }).take(20)
-            val reportStatus = if (ranked.isEmpty() && (whiteContours.isNotEmpty() || peakContours.isNotEmpty())) {
-                "CANDIDATES_REJECTED"
-            } else choice.status
+                .thenByDescending { it.outcome == "SURVIVED" }
+                .thenByDescending { it.score }).take(24)
+            val reportStatus = when {
+                ranked.isEmpty() && evidence.isNotEmpty() -> "CANDIDATES_REJECTED"
+                selected != null -> choice.status
+                provisional != null -> "CURRENT_CANDIDATE_UNCONFIRMED"
+                ranked.isEmpty() -> "NO_CANDIDATE_PROPOSAL"
+                else -> choice.status
+            }
             candidateReport = CandidateStageReport(
-                whiteContours.size, peakContours.size, small, boundary, large, elongated,
-                shape, contrastRejected, choice.rejected, choice.distance, 45.0,
+                brightComponents, peakComponents, small, boundary, large, elongated,
+                shape, contrastRejected, choice.rejected, choice.distance, choice.gate,
                 if (lastObserved != null) velocityX.toDouble() else null,
                 if (lastObserved != null) velocityY.toDouble() else null,
-                if (lastObserved != null) accelerationY.toDouble() else null,
-                stallFrames, ranked.size, reportStatus, reportEvidence
+                null, stallFrames, ranked.size, reportStatus, reportEvidence
             )
-            return selected?.let { detection(it, left, top, width, height, allowSwing) }
+            return when {
+                selected != null -> detection(selected, allowSwing)
+                provisional != null -> candidateDisplay(provisional)
+                else -> null
+            }
         } finally {
-            // Advance the two-frame luma history even while the camera is idle.
+            // Keep the last two frames even during standby so the first pitch
+            // frame is not automatically lost when the camera gate opens.
             if (!gray.empty()) {
                 val reusable = lumaPrev2
                 lumaPrev2 = lumaPrev1
@@ -311,77 +370,81 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 gray.copyTo(lumaPrev1)
                 historyFrames = (historyFrames + 1).coerceAtMost(2)
             }
-            whiteContours.forEach { it.release() }
-            peakContours.forEach { it.release() }
             roi.release(); gray.release(); motion.release(); diff1.release(); diff2.release()
-            rgb.release(); hsv.release(); white.release(); topHat.release(); peakMask.release(); hierarchy.release()
+            rgb.release(); hsv.release(); brightMask.release(); topHat.release(); peakMask.release()
+            combinedMask.release(); motionMask.release(); movingBrightMask.release()
         }
     }
 
-    private fun choose(
-        candidates: List<Sample>, now: Long, left: Int, top: Int, width: Int, height: Int
-    ): Choice {
+    private fun ninePixelKernel(width: Int): Int =
+        ((width / 38).coerceIn(7, 13)).let { if (it % 2 == 0) it + 1 else it }
+
+    private fun choose(candidates: List<Sample>, now: Long, width: Int, height: Int): Choice {
         val active = lastObserved
         if (active != null) {
             val dt = (now - lastObservedAtMs).toFloat()
-            if (dt <= 0f || dt > 350f) {
+            if (dt <= 0f || dt > MAX_TRACK_GAP_MS) {
                 clearTrack()
                 return Choice(null, "TRACK_EXPIRED", candidates.size)
             }
             val px = active.x + velocityX * dt
-            val py = active.y + velocityY * dt + 0.5f * accelerationY * dt * dt
-            val match = candidates.filter {
-                val dx = it.x - px
-                val dy = it.y - py
-                isBallLike(it, width) && abs(dx) <= 45f && dy in -28f..135f && it.y - active.y >= -2f
-            }.minByOrNull {
-                hypot((it.x - px).toDouble(), (it.y - py).toDouble()) - it.quality * 3.0
-            }
+            val py = active.y + velocityY * dt
+            val speed = hypot(velocityX.toDouble(), velocityY.toDouble()).toFloat()
+            val gate = maxOf(34f, (speed * dt * 1.8f + 28f).coerceAtMost(width * 0.62f))
+            val match = candidates.asSequence()
+                .filter { isBallSized(it, width) && it.motionSupport >= 0.025 }
+                .map { candidate ->
+                    val distance = hypot((candidate.x - px).toDouble(), (candidate.y - py).toDouble())
+                    candidate to distance
+                }
+                .filter { it.second <= gate }
+                .minByOrNull { (candidate, distance) ->
+                    distance - candidate.quality * 6.0 - candidate.motionSupport * 16.0
+                }
             if (match == null) {
-                // Do not hold a stale jersey/background lock for the full 350 ms.
-                // Re-seed from the next pair of current-frame candidates instead.
-                clearTrack()
-                return Choice(null, "TRACK_DISCONTINUITY_REJECTED", candidates.size)
+                missedFrames++
+                if (missedFrames >= 3) clearTrack()
+                return Choice(null, "TRACK_OBSERVATION_MISSING", candidates.size, gate = gate.toDouble())
             }
-            val distance = hypot((match.x - active.x).toDouble(), (match.y - active.y).toDouble())
-            stallFrames = if (distance < 4.0) stallFrames + 1 else 0
-            if (stallFrames >= 2) {
+            val (sample, distance) = match
+            val step = hypot((sample.x - active.x).toDouble(), (sample.y - active.y).toDouble())
+            stallFrames = if (step < 1.5) stallFrames + 1 else 0
+            if (stallFrames >= 3) {
                 clearTrack()
-                stallFrames = 2
-                return Choice(null, "TRACK_STALL_REJECTED", candidates.size, distance)
+                return Choice(null, "STATIC_LOCK_RELEASED", candidates.size, step, gate.toDouble())
             }
-            val measuredX = (match.x - active.x) / dt
-            val measuredY = (match.y - active.y) / dt
-            val measuredAy = ((measuredY - velocityY) / dt).coerceIn(0f, 0.02f)
-            velocityX = velocityX * 0.55f + measuredX * 0.45f
-            velocityY = velocityY * 0.55f + measuredY * 0.45f
-            accelerationY = accelerationY * 0.75f + measuredAy * 0.25f
-            lastObserved = match
+            val measuredX = (sample.x - active.x) / dt
+            val measuredY = (sample.y - active.y) / dt
+            velocityX = velocityX * 0.35f + measuredX * 0.65f
+            velocityY = velocityY * 0.35f + measuredY * 0.65f
+            lastObserved = sample
             lastObservedAtMs = now
-            return Choice(match, "TRACK_CONTINUITY_ACCEPTED", distance = distance)
+            missedFrames = 0
+            return Choice(sample, "TRACK_OBSERVATION_CONFIRMED", candidates.size, distance, gate.toDouble())
         }
+
         stallFrames = 0
         val dt = (now - previousFrameCandidatesAtMs).toFloat()
-        if (previousFrameCandidatesAtMs > 0 && dt > 0f && dt <= 100f) {
+        if (previousFrameCandidatesAtMs > 0 && dt in MIN_PAIR_DT_MS..MAX_PAIR_DT_MS) {
             var best: Pair<Sample, Sample>? = null
             var bestScore = Double.NEGATIVE_INFINITY
+            val maxStep = maxOf(width * 0.62f, 72f)
             for (previous in previousFrameCandidates) {
-                val xNorm = (previous.x - left) / width
-                val yNorm = (previous.y - top) / height
-                // The candidate may first become visible in the strike zone or
-                // below it after the batting camera changes. Keep the seed in the
-                // central flight corridor without requiring a high release point.
-                if (!isBallLike(previous, width) || xNorm !in 0.20f..0.80f || yNorm !in 0.08f..0.84f) continue
+                if (!isBallSized(previous, width)) continue
                 for (current in candidates) {
-                    val currentXNorm = (current.x - left) / width
-                    val currentYNorm = (current.y - top) / height
-                    if (!isBallLike(current, width) || currentXNorm !in 0.20f..0.80f || currentYNorm !in 0.08f..0.88f) continue
-                    val vx = (current.x - previous.x) / dt
-                    val vy = (current.y - previous.y) / dt
-                    if (vy !in 0.16f..5.50f || abs(vx) > vy * 1.15f + 0.12f) continue
+                    if (!isBallSized(current, width)) continue
+                    val dx = current.x - previous.x
+                    val dy = current.y - previous.y
+                    val step = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    if (step < 2.8f || step > maxStep) continue
+                    if (maxOf(previous.motionSupport, current.motionSupport) < 0.06) continue
+                    val xNorm = (current.x - screenWidth * roiRatio.left) / (screenWidth * (roiRatio.right - roiRatio.left))
+                    val yNorm = (current.y - screenHeight * roiRatio.top) / (screenHeight * (roiRatio.bottom - roiRatio.top))
+                    if (xNorm !in 0.18f..0.82f || yNorm !in 0.06f..0.96f) continue
+                    val speedPenalty = (step / dt - 8f).coerceAtLeast(0f) * 0.025
                     val score = previous.quality + current.quality +
-                        (previous.motionSupport + current.motionSupport) * 0.35 +
-                        (previous.compactness + current.compactness) * 0.25
+                        (previous.motionSupport + current.motionSupport) * 1.0 +
+                        (previous.compactness + current.compactness) * 0.3 - speedPenalty
                     if (score > bestScore) {
                         bestScore = score
                         best = previous to current
@@ -392,50 +455,66 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 val (previous, current) = best
                 velocityX = (current.x - previous.x) / dt
                 velocityY = (current.y - previous.y) / dt
-                accelerationY = INITIAL_AY
                 lastObserved = current
                 lastObservedAtMs = now
-                return Choice(current, "TRACK_ACQUIRED")
+                missedFrames = 0
+                return Choice(current, "TRACK_ACQUIRED_FROM_MOTION_PAIR")
             }
         }
-        return Choice(null, if (candidates.isEmpty()) "NO_BRIGHT_COMPONENT" else "RELEASE_SEED_REJECTED", candidates.size)
+        return Choice(null, if (candidates.isEmpty()) "NO_CANDIDATE_PROPOSAL" else "CANDIDATE_NOT_YET_TRACKED", candidates.size)
     }
 
-    private fun isBallLike(sample: Sample, roiWidth: Int): Boolean {
-        // At the recorded ROI scale the ball is a small compact spot. This rejects
-        // most jersey patches and UI blobs while retaining a little blur margin.
-        val maxRadius = (roiWidth * 0.045f).coerceAtLeast(7f)
-        return sample.r <= maxRadius && sample.compactness >= 0.30 && sample.motionSupport >= 0.12
+    private fun isBallSized(sample: Sample, roiWidth: Int): Boolean {
+        val maxRadius = maxOf(10f, roiWidth * 0.055f)
+        return sample.r <= maxRadius && sample.compactness >= 0.25
     }
 
-    private fun detection(
-        sample: Sample, left: Int, top: Int, width: Int, height: Int, allowSwing: Boolean
-    ): BallDetectionResult {
+    private fun inPitchCorridor(sample: Sample): Boolean {
+        val roiWidth = screenWidth * (roiRatio.right - roiRatio.left)
+        val roiHeight = screenHeight * (roiRatio.bottom - roiRatio.top)
+        val xNorm = (sample.x - screenWidth * roiRatio.left) / roiWidth
+        val yNorm = (sample.y - screenHeight * roiRatio.top) / roiHeight
+        return xNorm in 0.18f..0.82f && yNorm in 0.06f..0.96f
+    }
+
+    private fun candidateDisplay(sample: Sample): BallDetectionResult = BallDetectionResult(
+        sample.x, sample.y, sample.r,
+        false, sample.x, sample.y,
+        false, isPredicted = false, isCurrentFrameCandidate = true,
+        swingDelayMs = 0L, isTrackConfirmed = false
+    )
+
+    private fun detection(sample: Sample, allowSwing: Boolean): BallDetectionResult {
         val targetY = screenHeight * (strikeZoneRatio.top + strikeZoneRatio.height() * swingTriggerYRatio)
-        val remainY = targetY - sample.y
-        val eta = if (velocityY > 0f && remainY >= 0f) solveDownwardCrossingMs(remainY) else null
+        val zoneLeft = screenWidth * strikeZoneRatio.left
+        val zoneRight = screenWidth * strikeZoneRatio.right
+        val zoneTop = screenHeight * strikeZoneRatio.top
+        val zoneBottom = screenHeight * strikeZoneRatio.bottom
+        // A fixed bright HUD marker inside the strike zone must never count as a
+        // pitch. Confirmed motion is required even when the point is in the box.
+        val movingPitch = hypot(velocityX.toDouble(), velocityY.toDouble()) >= 0.065
+        val alreadyInZone = movingPitch && sample.x in zoneLeft..zoneRight && sample.y in zoneTop..zoneBottom
+        val eta = when {
+            !movingPitch -> null
+            alreadyInZone -> 0.0
+            abs(velocityY) < 0.025f -> null
+            else -> ((targetY - sample.y) / velocityY).toDouble()
+                .takeIf { it in 0.0..420.0 }
+        }
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
-        val xNorm = impactX / screenWidth
-        val yNorm = targetY / screenHeight
-        val strike = eta != null && xNorm in strikeZoneRatio.left..strikeZoneRatio.right &&
-            yNorm in strikeZoneRatio.top..strikeZoneRatio.bottom
-        val trigger = allowSwing && strike && eta != null && eta <= 65.0 && !swingTriggered
+        val strike = alreadyInZone || (eta != null && impactX in zoneLeft..zoneRight)
+        // Track observation stays the displayed position. A short linear crossing
+        // estimate is used only to time the optional tap; no predicted dot is drawn.
+        val tapWindowMs = latencyOffsetMs + 40L
+        val trigger = allowSwing && strike && eta != null && eta <= tapWindowMs && !swingTriggered
         if (trigger) swingTriggered = true
+        val delay = if (eta == null) 0L else (eta - latencyOffsetMs).coerceIn(0.0, 65.0).toLong()
         return BallDetectionResult(
-            sample.x, sample.y, sample.r, strike, impactX, targetY,
-            trigger, false, true, if (eta != null) (eta - latencyOffsetMs).coerceAtLeast(0.0).toLong() else 0L
+            sample.x, sample.y, sample.r, strike,
+            impactX, if (eta != null) targetY else sample.y,
+            trigger, isPredicted = false, isCurrentFrameCandidate = true,
+            swingDelayMs = delay, isTrackConfirmed = true
         )
-    }
-
-    private fun solveDownwardCrossingMs(remainY: Float): Double? {
-        val v = velocityY.toDouble()
-        val a = accelerationY.toDouble()
-        val d = remainY.toDouble()
-        if (abs(a) < 1e-8) return if (v > 0.0) d / v else null
-        val discriminant = v * v + 2.0 * a * d
-        if (discriminant < 0.0) return null
-        val denominator = v + sqrt(discriminant)
-        return if (denominator > 0.0) (2.0 * d / denominator).takeIf { it.isFinite() && it >= 0.0 } else null
     }
 
     private fun clearTrack() {
@@ -445,7 +524,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         previousFrameCandidatesAtMs = 0L
         velocityX = 0f
         velocityY = 0f
-        accelerationY = INITIAL_AY
+        missedFrames = 0
         stallFrames = 0
     }
 
@@ -467,7 +546,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         candidateReport = CandidateStageReport()
     }
 
-    /** Keep luma history across the UI-to-pitch transition. */
+    /** Keep image history across the UI-to-pitch transition. */
     fun beginPitch() {
         clearTrack()
         swingTriggered = false
@@ -477,12 +556,5 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     fun setExternalStatus(status: String) {
         candidateCount = 0
         candidateReport = CandidateStageReport(status = status)
-    }
-
-    fun close() {
-        reset()
-        lumaPrev1.release()
-        lumaPrev2.release()
-        kernel.release()
     }
 }
