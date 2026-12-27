@@ -52,14 +52,18 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("zone_ui_colored_cells", zoneUiColoredCells)
                 put("scene_changed_samples", sceneChangedSamples)
                 put("scene_change", scene)
-                put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
-                put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
+                val confirmed = result?.isTrackConfirmed == true
+                put("x", if (!confirmed) JSONObject.NULL else (result!!.x - region.left) / region.width().toDouble())
+                put("y", if (!confirmed) JSONObject.NULL else (result!!.y - region.top) / region.height().toDouble())
+                put("candidate_x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
+                put("candidate_y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
                 put("strike_predicted", result?.isStrikePredicted ?: false)
                 put("swing_triggered", result?.shouldTriggerSwing ?: false)
                 put("swing_delay_ms", result?.swingDelayMs ?: JSONObject.NULL)
-                put("impact_x", if (result == null) JSONObject.NULL else (result.predictedImpactX - region.left) / region.width().toDouble())
-                put("impact_y", if (result == null) JSONObject.NULL else (result.predictedImpactY - region.top) / region.height().toDouble())
+                put("impact_x", if (!confirmed) JSONObject.NULL else (result!!.predictedImpactX - region.left) / region.width().toDouble())
+                put("impact_y", if (!confirmed) JSONObject.NULL else (result!!.predictedImpactY - region.top) / region.height().toDouble())
                 put("predicted", false)
+                put("track_confirmed", result?.isTrackConfirmed ?: false)
                 put("candidates_detail", org.json.JSONArray().apply {
                     analysis.candidates.forEach { candidate ->
                         put(JSONObject().apply {
