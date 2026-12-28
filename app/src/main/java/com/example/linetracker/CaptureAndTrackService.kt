@@ -143,6 +143,9 @@ class CaptureAndTrackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // A foreground service must promote itself promptly after startForegroundService().
+        // Do this before OpenCV initialization and overlay setup, which can be slow on tablets.
+        startForegroundNotification()
         OpenCVLoader.initLocal()
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -186,8 +189,6 @@ class CaptureAndTrackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundNotification()
-
         val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: return START_NOT_STICKY
         val data = intent.getParcelableExtra<Intent>("DATA") ?: return START_NOT_STICKY
 
