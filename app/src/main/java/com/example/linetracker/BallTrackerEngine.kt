@@ -78,26 +78,23 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private val tracks = mutableListOf<Track>()
     private var locked: Track? = null
     private var previous: Mat? = null
-    private var bgFloat: Mat? = null
     private var lastRegion: Rect? = null
     private var sceneUntil = 0L
 
-    // Reusable work buffers to avoid per-frame JNI/GC spikes
+    // Reusable work buffers
     private val gray = Mat()
-    private val bgGray = Mat()
     private val diffPrev = Mat()
-    private val diffBg = Mat()
-    private val motionPrev = Mat()
-    private val motionBg = Mat()
     private val motion = Mat()
-    private val invMotion = Mat()
     private val rgb = Mat()
     private val hsv = Mat()
     private val white = Mat()
+    private val uniformMask = Mat()
+    private val notUniform = Mat()
     private val mask = Mat()
     private val hierarchy = Mat()
 
     private val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
+    private val uniformDilateKernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(7.0, 7.0))
     private val scale = (screenWidth / 960.0).coerceIn(0.5, 3.0)
 
     fun processFrame(rgbaFrame: Mat, timestampMs: Long): BallDetectionResult? {
@@ -110,6 +107,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
         val roi = Mat(rgbaFrame, region)
         val contours = ArrayList<MatOfPoint>()
+        val whiteContours = ArrayList<MatOfPoint>()
         candidateCount = 0
 
         try {
@@ -117,76 +115,57 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             Imgproc.GaussianBlur(gray, gray, Size(3.0, 3.0), 0.0)
 
             val old = previous
-            val bg = bgFloat
-            if (old == null || bg == null || lastRegion != region || old.rows() != gray.rows() || old.cols() != gray.cols()) {
+            if (old == null || lastRegion != region || old.rows() != gray.rows() || old.cols() != gray.cols()) {
                 reset()
                 previous = gray.clone()
-                bgFloat = Mat().also { gray.convertTo(it, CvType.CV_32F) }
                 lastRegion = region
                 return null
             }
 
-            // 1. Frame-to-frame diff (captures fast streak) & background diff (captures hovering release ball)
+            // 1. Frame-to-frame motion only (prevents windup posture changes from lighting up the whole uniform)
             Core.absdiff(gray, old, diffPrev)
-            bg.convertTo(bgGray, CvType.CV_8U)
-            Core.absdiff(gray, bgGray, diffBg)
             gray.copyTo(old)
+            Imgproc.threshold(diffPrev, motion, 20.0, 255.0, Imgproc.THRESH_BINARY)
 
-            Imgproc.threshold(diffPrev, motionPrev, 18.0, 255.0, Imgproc.THRESH_BINARY)
-            Imgproc.threshold(diffBg, motionBg, 22.0, 255.0, Imgproc.THRESH_BINARY)
-
-            // 2. Scene cut detection with realistic thresholds + cooldown
-            val changed = Core.countNonZero(motionPrev).toDouble() / (width.toDouble() * height)
+            // 2. Scene cut detection + cooldown
+            val changed = Core.countNonZero(motion).toDouble() / (width.toDouble() * height)
             val meanDiff = Core.mean(diffPrev).`val`[0]
             if (changed > 0.34 || meanDiff > 30.0) {
                 tracks.clear()
                 locked = null
-                gray.convertTo(bg, CvType.CV_32F)
                 sceneUntil = timestampMs + 260L
             }
             sceneChanging = timestampMs < sceneUntil
-            if (sceneChanging) {
-                gray.convertTo(bg, CvType.CV_32F)
-                return null
-            }
-
-            // Combine frame motion and background foreground, then update background only on static pixels
-            Core.bitwise_or(motionPrev, motionBg, motion)
-            if (locked == null) {
-                Core.bitwise_not(motion, invMotion)
-                Imgproc.accumulateWeighted(gray, bg, 0.08, invMotion)
-            }
+            if (sceneChanging) return null
 
             Imgproc.dilate(motion, motion, kernel)
 
-            // 3. Pure-white HSV filter to eliminate dirt, grass, and translucent red zone overlays
+            // 3. High-brightness, low-saturation white ball filter
             Imgproc.cvtColor(roi, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-            Core.inRange(hsv, Scalar(0.0, 0.0, 180.0), Scalar(180.0, 80.0, 255.0), white)
-            Core.bitwise_and(motion, white, mask)
+            Core.inRange(hsv, Scalar(0.0, 0.0, 190.0), Scalar(180.0, 68.0, 255.0), white)
 
-            // Preserve white ball candidates around active track predictions
-            for (track in tracks) {
-                if (timestampMs - track.last().t > 140L || track.points.size < 2) continue
-                val (px, py) = track.estimate(timestampMs)
-                val cx = (px - left).toInt()
-                val cy = (py - top).toInt()
-                if (cx !in 0 until width || cy !in 0 until height) continue
-                val radius = (track.last().r * 2.5f + 12f * scale.toFloat()).toInt().coerceIn(8, 44)
-                val x0 = (cx - radius).coerceAtLeast(0)
-                val y0 = (cy - radius).coerceAtLeast(0)
-                val x1 = (cx + radius + 1).coerceAtMost(width)
-                val y1 = (cy + radius + 1).coerceAtMost(height)
-                val patch = Rect(x0, y0, x1 - x0, y1 - y0)
-                val localWhite = Mat(white, patch)
-                val localMask = Mat(mask, patch)
-                try {
-                    Core.bitwise_or(localMask, localWhite, localMask)
-                } finally {
-                    localWhite.release()
-                    localMask.release()
+            // 4. Build pitcher uniform exclusion mask from large connected white regions in the pitcher zone
+            uniformMask.create(white.size(), CvType.CV_8UC1)
+            uniformMask.setTo(Scalar(0.0))
+            Imgproc.findContours(white, whiteContours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            val pitcherBottomY = (height * 0.56).toInt()
+            val minUniformArea = 85.0 * scale * scale
+            for (i in whiteContours.indices) {
+                val wc = whiteContours[i]
+                val wArea = Imgproc.contourArea(wc)
+                if (wArea < minUniformArea) continue
+                val wBox = Imgproc.boundingRect(wc)
+                if (wBox.y < pitcherBottomY) {
+                    Imgproc.drawContours(uniformMask, whiteContours, i, Scalar(255.0), -1)
                 }
             }
+            Imgproc.dilate(uniformMask, uniformMask, uniformDilateKernel)
+            Core.bitwise_not(uniformMask, notUniform)
+
+            // Keep only moving white blobs that are separated from the pitcher's uniform body
+            Core.bitwise_and(motion, white, mask)
+            Core.bitwise_and(mask, notUniform, mask)
 
             Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
             val candidates = ArrayList<Sample>()
@@ -198,12 +177,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 val relX = (box.x + box.width * 0.5) / width.toDouble()
                 val isLowerZone = relY >= 0.55
 
-                val minArea = (if (isLowerZone) 4.0 else 2.0) * scale * scale
-                val maxArea = (if (isLowerZone) 520.0 else 220.0) * scale * scale
+                // Upper/mid zone rejects uniform fragments (>52 px^2); lower zone allows comet-tail blur
+                val minArea = (if (isLowerZone) 5.0 else 2.5) * scale * scale
+                val maxArea = (if (isLowerZone) 520.0 else 52.0) * scale * scale
                 if (area < minArea || area > maxArea) continue
 
                 val aspect = maxOf(box.width, box.height).toDouble() / minOf(box.width, box.height).coerceAtLeast(1)
-                val maxAspect = if (isLowerZone) 4.5 else 2.1
+                val maxAspect = if (isLowerZone) 4.5 else 1.85
                 if (aspect > maxAspect) continue
 
                 val points = MatOfPoint2f(*contour.toArray())
@@ -211,14 +191,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     val perimeter = Imgproc.arcLength(points, true)
                     if (perimeter <= 0.0) continue
                     val roundness = 4.0 * PI * area / (perimeter * perimeter)
-                    val minRoundness = if (isLowerZone) 0.20 else 0.44
+                    val minRoundness = if (isLowerZone) 0.20 else 0.52
                     if (roundness < minRoundness) continue
 
                     val center = Point()
                     val radius = FloatArray(1)
                     Imgproc.minEnclosingCircle(points, center, radius)
 
-                    // For stretched comet-tail motion blur in the lower zone, anchor to the leading (bottom) edge
                     var detX = center.x
                     var detY = center.y
                     var effRadius = radius[0]
@@ -228,8 +207,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         detY = (box.y + box.height - effRadius.toDouble()).coerceAtLeast(box.y + box.height * 0.5)
                     }
 
-                    // Local contrast & batter's-eye dark background bonus
-                    val pad = maxOf(3, (effRadius * 1.8f).toInt())
+                    // Local contrast & batter's-eye dark background check
+                    val pad = maxOf(3, (effRadius * 2.0f).toInt())
                     val x0 = (box.x - pad).coerceAtLeast(0)
                     val y0 = (box.y - pad).coerceAtLeast(0)
                     val x1 = (box.x + box.width + pad).coerceAtMost(width)
@@ -244,11 +223,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         core.release()
                         surround.release()
                     }
-                    if (contrast < 10.0) continue
+                    if (contrast < 16.0) continue
 
-                    val darkBgBonus = if (!isLowerZone && surroundMean < 115.0) 0.45 else 0.0
+                    // In upper zone, reject bright surroundings (such as uniform/glare)
+                    if (!isLowerZone && surroundMean > 145.0) continue
+
+                    val darkBgBonus = if (!isLowerZone && surroundMean < 105.0) 0.50 else 0.0
                     val quality = roundness + minOf(contrast / 70.0, 1.0) + darkBgBonus
-                    val isReleaseZone = relX in 0.18..0.82 && relY in 0.04..0.54
+                    val isReleaseZone = relX in 0.20..0.80 && relY in 0.04..0.52
 
                     candidates.add(
                         Sample(
@@ -266,16 +248,17 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             }
 
             candidateCount = candidates.size
-            return associate(candidates.sortedByDescending { it.quality }.take(24), timestampMs, region)
+            return associate(candidates.sortedByDescending { it.quality }.take(20), timestampMs, region)
         } finally {
             contours.forEach { it.release() }
+            whiteContours.forEach { it.release() }
             roi.release()
         }
     }
 
     private fun associate(candidates: List<Sample>, now: Long, region: Rect): BallDetectionResult? {
         tracks.removeAll {
-            now - it.lastObservedAt > (if (it.confirmed) 160L else 110L) ||
+            now - it.lastObservedAt > (if (it.confirmed) 160L else 100L) ||
                 it.misses > (if (it.confirmed) 5 else 2)
         }
 
@@ -292,13 +275,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val (px, py) = track.estimate(now)
             val (_, vy) = track.velocity()
 
-            // Dynamic gate: tight during hover/release, wider during high-speed drop
-            val baseGate = if (track.points.size < 2) 26.0 else (16.0 + (0.65 + vy.coerceAtLeast(0f) * 0.4) * dt)
+            val baseGate = if (track.points.size < 2) 28.0 else (16.0 + (0.65 + vy.coerceAtLeast(0f) * 0.4) * dt)
             val gate = baseGate * scale
 
             val match = unused.filter {
-                it.y >= last.y - 4.0 * scale &&
-                    it.r >= last.r * 0.50f &&
+                it.y >= last.y - 2.0 * scale &&
+                    it.r >= last.r * 0.55f &&
                     it.r <= last.r * 2.8f &&
                     hypot((it.x - px).toDouble(), (it.y - py).toDouble()) <= gate
             }.minByOrNull {
@@ -318,7 +300,6 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             track.confirmed = track.confirmed || coherent(track.points)
         }
 
-        // Only spawn new tracks inside the pitcher release/flight zone to prevent edge/UI starvation
         val spawnable = unused.filter { it.isReleaseZone }
         for (sample in spawnable.take((16 - tracks.size).coerceAtLeast(0))) {
             tracks.add(Track(mutableListOf(sample)))
@@ -351,24 +332,20 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val duration = (last.t - first.t).toDouble()
         if (duration < 25.0 || duration > 220.0) return false
 
-        // Monotonic downward motion (allows near-zero dy during initial camera-axis flight)
+        // Strictly monotonic downward path (rejects pitcher leg kick/wobble)
         for (i in 1 until window.size) {
             val a = window[i - 1]
             val b = window[i]
-            if (b.t <= a.t || b.y < a.y - 2.5 * scale) return false
+            if (b.t <= a.t || b.y <= a.y + 0.5 * scale) return false
         }
 
-        if (last.r < first.r * 0.65f || last.r > first.r * 2.8f) return false
+        if (last.r < first.r * 0.70f || last.r > first.r * 2.8f) return false
 
-        // Either clear downward travel OR stable high-contrast ball hovering in batter's eye
+        // Require meaningful downward travel & velocity (rejects slow pitcher torso lean)
         val totalDy = last.y - first.y
-        val avgQuality = window.map { it.quality }.average()
-        val isHoveringBall = first.isReleaseZone && avgQuality >= 1.35 && totalDy >= -1.0 * scale
-        val isMovingBall = totalDy >= 4.0 * scale
+        val avgVy = totalDy / duration
+        if (totalDy < 6.0 * scale || avgVy < 0.14 * scale) return false
 
-        if (!isHoveringBall && !isMovingBall) return false
-
-        // Smoothness check allowing perspective acceleration (quadratic/stepwise consistency)
         if (window.size >= 3) {
             val p0 = window[window.size - 3]
             val p1 = window[window.size - 2]
@@ -378,7 +355,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val predX = p1.x + ((p1.x - p0.x) / dt1) * dt2
             val predY = p1.y + ((p1.y - p0.y) / dt1) * dt2
             val stepErr = hypot(p2.x - predX, p2.y - predY)
-            if (stepErr > maxOf(12.0 * scale, p2.r * 2.4)) return false
+            if (stepErr > maxOf(10.0 * scale, p2.r * 2.2)) return false
         }
         return true
     }
@@ -413,8 +390,6 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         locked = null
         previous?.release()
         previous = null
-        bgFloat?.release()
-        bgFloat = null
         lastRegion = null
         sceneChanging = false
         sceneUntil = 0L
@@ -424,17 +399,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     fun close() {
         reset()
         kernel.release()
+        uniformDilateKernel.release()
         gray.release()
-        bgGray.release()
         diffPrev.release()
-        diffBg.release()
-        motionPrev.release()
-        motionBg.release()
         motion.release()
-        invMotion.release()
         rgb.release()
         hsv.release()
         white.release()
+        uniformMask.release()
+        notUniform.release()
         mask.release()
         hierarchy.release()
     }
