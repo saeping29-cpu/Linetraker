@@ -7,7 +7,7 @@ import android.view.View
 class BallOverlayHudView(context: Context) : View(context) {
 
     var showRoiGuide = true
-    var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
+    var roiRatio = RectF(0.42f, 0.24f, 0.58f, 0.75f)
     var strikeZoneRatio = RectF(0.4505f, 0.4105f, 0.5508f, 0.6312f)
     var swingTriggerYRatio = 0.50f
 
@@ -90,28 +90,28 @@ class BallOverlayHudView(context: Context) : View(context) {
             // Current-frame analysis has no predicted or projected coordinates.
             if (!ball.isCurrentFrameCandidate) {
                 trajectoryPaint.color = Color.argb(180, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-                canvas.drawLine(ball.x, ball.y, ball.predictedImpactX, ball.predictedImpactY, trajectoryPaint)
+                canvas.drawLine(ball.displayX, ball.displayY, ball.predictedImpactX, ball.predictedImpactY, trajectoryPaint)
             }
 
             // 공 위에 반투명 색상 채우기
             ballFillPaint.color = Color.argb(175, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            if (!ball.isPredicted) canvas.drawCircle(ball.x, ball.y, ball.radius + 4f, ballFillPaint)
+            if (!ball.isPredicted) canvas.drawCircle(ball.displayX, ball.displayY, ball.radius + 4f, ballFillPaint)
 
             // 공 바깥쪽 링
             ballRingPaint.color = baseColor
-            canvas.drawCircle(ball.x, ball.y, ball.radius + 12f, ballRingPaint)
+            canvas.drawCircle(ball.displayX, ball.displayY, ball.radius + 12f, ballRingPaint)
 
             // 상태 텍스트
             val tag = if (ball.isPredicted) "위치 예측" else if (ball.isTrackConfirmed && ball.isStrikePredicted) "공 추적·존 통과" else if (ball.isTrackConfirmed) "공 추적" else "공 후보"
             labelPaint.color = baseColor
             val textWidth = labelPaint.measureText(tag)
             val padding = 18f
-            val rightX = ball.x + ball.radius + padding
-            val leftX = ball.x - ball.radius - padding - textWidth
+            val rightX = ball.displayX + ball.radius + padding
+            val leftX = ball.displayX - ball.radius - padding - textWidth
             val preferredX = if (rightX + textWidth > w - 8f) leftX else rightX
             val textX = preferredX.coerceIn(8f, maxOf(8f, w - 8f - textWidth))
             val minY = minOf(labelPaint.textSize + 8f, maxOf(0f, h - 8f))
-            val textY = (ball.y + 10f).coerceIn(minY, maxOf(minY, h - 8f))
+            val textY = (ball.displayY + 10f).coerceIn(minY, maxOf(minY, h - 8f))
             canvas.drawText(tag, textX, textY, labelPaint)
         }
     }

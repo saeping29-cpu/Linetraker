@@ -18,7 +18,10 @@ data class BallDetectionResult(
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false,
     val isCurrentFrameCandidate: Boolean = false,
     val swingDelayMs: Long = 0L,
-    val isTrackConfirmed: Boolean = false
+    val isTrackConfirmed: Boolean = false,
+    // Raw x/y remain the measured position; the HUD may use these filtered values.
+    val displayX: Float = x,
+    val displayY: Float = y
 )
 
 data class CandidateEvidence(
@@ -46,7 +49,8 @@ data class CandidateStageReport(
     val stallFrames: Int = 0,
     val survivorCount: Int = 0,
     val status: String = "NO_BRIGHT_COMPONENT",
-    val candidates: List<CandidateEvidence> = emptyList()
+    val candidates: List<CandidateEvidence> = emptyList(),
+    val rejectedNoMotion: Int = 0
 )
 
 /**
@@ -57,7 +61,8 @@ data class CandidateStageReport(
  * confirm a track. Only a confirmed observation may schedule a swing.
  */
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
-    var roiRatio = RectF(0.36f, 0.19f, 0.64f, 0.92f)
+    // User-calibrated search box: left 42%, top 24%, right 58%, bottom 75%.
+    var roiRatio = RectF(0.42f, 0.24f, 0.58f, 0.75f)
     // Keep the calibrated in-game strike-zone guide unchanged.
     var strikeZoneRatio = RectF(0.4505f, 0.4105f, 0.5508f, 0.6312f)
     var swingTriggerYRatio = 0.50f
@@ -92,6 +97,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var missedFrames = 0
     private var stallFrames = 0
     private var swingTriggered = false
+    private var displayFilterReady = false
+    private var displayX = 0f
+    private var displayY = 0f
+    private var displayTimestampMs = 0L
 
     companion object {
         private const val MIN_PAIR_DT_MS = 12f
@@ -190,6 +199,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             var elongated = 0
             var shape = 0
             var contrastRejected = 0
+            var noMotionRejected = 0
 
             fun motionSupportAt(cx: Float, cy: Float, radius: Float): Double {
                 val r = maxOf(2f, radius * 1.8f)
@@ -246,7 +256,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         var score = 0.0
                         var support = 0.0
                         var contrast = 0.0
-                        val maxCandidateDim = maxOf(18, (width * 0.075f).toInt())
+                        // Fast pitches grow into a short motion streak. Keep the
+                        // strict size ceiling for static maps, but let a moving
+                        // component survive candidate generation so tracking can
+                        // decide whether it continues the ball's path.
+                        val maxCandidateDim = if (source == "MOTION_BRIGHT" || source == "LOCAL_PEAK") {
+                            maxOf(24, (width * 0.14f).toInt())
+                        } else {
+                            maxOf(18, (width * 0.075f).toInt())
+                        }
                         when {
                             cx < 1f || cy < 1f || cx >= width - 1f || cy >= height - 1f -> {
                                 boundary++; outcome = "REJECTED"; reason = "ROI_EDGE"
@@ -301,6 +319,11 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                 }
                                 if (duplicate) {
                                     outcome = "DUPLICATE"; reason = "SAME_LOCATION"
+                                } else if (source != "MOTION_BRIGHT" && support < 0.025) {
+                                    // Keep static bright UI/background components in
+                                    // diagnostics, but do not put them in the live pool.
+                                    noMotionRejected++
+                                    outcome = "REJECTED"; reason = "NO_TEMPORAL_MOTION"
                                 } else {
                                     samples.add(sample)
                                     if (support < 0.06) reason = "MOTION_NOT_YET_CONFIRMED"
@@ -329,12 +352,15 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             previousFrameCandidates = ranked
             previousFrameCandidatesAtMs = timestampMs
             val selected = choice.sample
-            val provisional = if (selected == null) ranked
+            // Do not let an unrelated bright blob replace the marker during a
+            // short miss while a confirmed track is still active.
+            val provisional = if (selected == null && lastObserved == null) ranked
                 .asSequence()
                 .filter { isBallSized(it, width) && it.motionSupport >= 0.08 && inPitchCorridor(it) }
                 .maxByOrNull { it.quality + it.motionSupport * 0.8 }
             else null
             val marked = selected ?: provisional
+            val displayPoint = marked?.let { smoothForDisplay(it, timestampMs) }
             val reportEvidence = evidence.map {
                 it.copy(selected = marked != null && it.outcome == "SURVIVED" &&
                     hypot((it.x - marked.x).toDouble(), (it.y - marked.y).toDouble()) < 2.0)
@@ -353,11 +379,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 shape, contrastRejected, choice.rejected, choice.distance, choice.gate,
                 if (lastObserved != null) velocityX.toDouble() else null,
                 if (lastObserved != null) velocityY.toDouble() else null,
-                null, stallFrames, ranked.size, reportStatus, reportEvidence
+                null, stallFrames, ranked.size, reportStatus, reportEvidence,
+                rejectedNoMotion = noMotionRejected
             )
             return when {
-                selected != null -> detection(selected, allowSwing)
-                provisional != null -> candidateDisplay(provisional)
+                selected != null -> detection(selected, allowSwing, displayPoint!!)
+                provisional != null -> candidateDisplay(provisional, displayPoint!!)
                 else -> null
             }
         } finally {
@@ -440,7 +467,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     if (maxOf(previous.motionSupport, current.motionSupport) < 0.06) continue
                     val xNorm = (current.x - screenWidth * roiRatio.left) / (screenWidth * (roiRatio.right - roiRatio.left))
                     val yNorm = (current.y - screenHeight * roiRatio.top) / (screenHeight * (roiRatio.bottom - roiRatio.top))
-                    if (xNorm !in 0.18f..0.82f || yNorm !in 0.06f..0.96f) continue
+                    // The calibration rectangle is the full allowed search area;
+                    // do not silently shrink it with a second hidden corridor.
+                    if (xNorm !in 0.0f..1.0f || yNorm !in 0.0f..1.0f) continue
                     val speedPenalty = (step / dt - 8f).coerceAtLeast(0f) * 0.025
                     val score = previous.quality + current.quality +
                         (previous.motionSupport + current.motionSupport) * 1.0 +
@@ -465,7 +494,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     private fun isBallSized(sample: Sample, roiWidth: Int): Boolean {
-        val maxRadius = maxOf(10f, roiWidth * 0.055f)
+        val singleFrameMaxRadius = maxOf(10f, roiWidth * 0.055f)
+        val motionBlurMaxRadius = maxOf(12f, roiWidth * 0.08f)
+        val maxRadius = if (sample.motionSupport >= 0.08) {
+            maxOf(singleFrameMaxRadius, motionBlurMaxRadius)
+        } else {
+            singleFrameMaxRadius
+        }
         return sample.r <= maxRadius && sample.compactness >= 0.25
     }
 
@@ -474,17 +509,50 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val roiHeight = screenHeight * (roiRatio.bottom - roiRatio.top)
         val xNorm = (sample.x - screenWidth * roiRatio.left) / roiWidth
         val yNorm = (sample.y - screenHeight * roiRatio.top) / roiHeight
-        return xNorm in 0.18f..0.82f && yNorm in 0.06f..0.96f
+        return xNorm in 0.0f..1.0f && yNorm in 0.0f..1.0f
     }
 
-    private fun candidateDisplay(sample: Sample): BallDetectionResult = BallDetectionResult(
-        sample.x, sample.y, sample.r,
-        false, sample.x, sample.y,
-        false, isPredicted = false, isCurrentFrameCandidate = true,
-        swingDelayMs = 0L, isTrackConfirmed = false
-    )
+    private fun smoothForDisplay(sample: Sample, timestampMs: Long): Pair<Float, Float> {
+        if (!displayFilterReady) {
+            displayX = sample.x
+            displayY = sample.y
+            displayTimestampMs = timestampMs
+            displayFilterReady = true
+            return displayX to displayY
+        }
 
-    private fun detection(sample: Sample, allowSwing: Boolean): BallDetectionResult {
+        val dt = (timestampMs - displayTimestampMs).toFloat()
+        if (dt <= 0f || dt > 120f) {
+            displayX = sample.x
+            displayY = sample.y
+            displayTimestampMs = timestampMs
+            return displayX to displayY
+        }
+
+        // Measurement-only adaptive EMA: no extrapolated point is shown when
+        // the detector has no current-frame observation.
+        val errorX = sample.x - displayX
+        val errorY = sample.y - displayY
+        val errorLength = hypot(errorX.toDouble(), errorY.toDouble()).toFloat()
+        val alpha = if (errorLength > maxOf(8f, sample.r * 2f)) 0.92f else 0.72f
+        displayX += alpha * errorX
+        displayY += alpha * errorY
+        displayTimestampMs = timestampMs
+        return displayX to displayY
+    }
+
+    private fun candidateDisplay(sample: Sample, displayPoint: Pair<Float, Float>): BallDetectionResult =
+        BallDetectionResult(
+            sample.x, sample.y, sample.r,
+            false, sample.x, sample.y,
+            false, isPredicted = false, isCurrentFrameCandidate = true,
+            swingDelayMs = 0L, isTrackConfirmed = false,
+            displayX = displayPoint.first, displayY = displayPoint.second
+        )
+
+    private fun detection(
+        sample: Sample, allowSwing: Boolean, displayPoint: Pair<Float, Float>
+    ): BallDetectionResult {
         val targetY = screenHeight * (strikeZoneRatio.top + strikeZoneRatio.height() * swingTriggerYRatio)
         val zoneLeft = screenWidth * strikeZoneRatio.left
         val zoneRight = screenWidth * strikeZoneRatio.right
@@ -503,8 +571,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         }
         val impactX = if (eta != null) sample.x + velocityX * eta.toFloat() else sample.x
         val strike = alreadyInZone || (eta != null && impactX in zoneLeft..zoneRight)
-        // Track observation stays the displayed position. A short linear crossing
-        // estimate is used only to time the optional tap; no predicted dot is drawn.
+        // x/y stay the measured current-frame location. displayX/displayY only
+        // calm HUD jitter; the existing crossing estimate remains separate.
         val tapWindowMs = latencyOffsetMs + 40L
         val trigger = allowSwing && strike && eta != null && eta <= tapWindowMs && !swingTriggered
         if (trigger) swingTriggered = true
@@ -513,7 +581,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             sample.x, sample.y, sample.r, strike,
             impactX, if (eta != null) targetY else sample.y,
             trigger, isPredicted = false, isCurrentFrameCandidate = true,
-            swingDelayMs = delay, isTrackConfirmed = true
+            swingDelayMs = delay, isTrackConfirmed = true,
+            displayX = displayPoint.first, displayY = displayPoint.second
         )
     }
 
@@ -526,6 +595,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         velocityY = 0f
         missedFrames = 0
         stallFrames = 0
+        displayFilterReady = false
+        displayX = 0f
+        displayY = 0f
+        displayTimestampMs = 0L
     }
 
     private fun clearHistory() {

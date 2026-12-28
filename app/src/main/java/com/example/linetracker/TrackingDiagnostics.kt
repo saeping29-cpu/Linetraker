@@ -39,6 +39,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("rejected_elongated_uniform_or_ui", analysis.rejectedElongated)
                 put("rejected_shape", analysis.rejectedShape)
                 put("rejected_low_contrast", analysis.rejectedContrast)
+                put("rejected_no_temporal_motion", analysis.rejectedNoMotion)
                 put("continuity_rejected", analysis.continuityRejected)
                 put("distance_from_track_px", analysis.distanceFromTrackPx ?: JSONObject.NULL)
                 put("continuity_gate_px", analysis.continuityGatePx ?: JSONObject.NULL)

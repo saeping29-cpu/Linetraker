@@ -154,7 +154,7 @@ class CaptureAndTrackService : Service() {
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
         val oldDefault = android.graphics.RectF(0.41f, 0.30f, 0.59f, 0.75f)
-        val newDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
+        val newDefault = android.graphics.RectF(0.42f, 0.24f, 0.58f, 0.75f)
         val hasSavedRegion = prefs.contains("left") && prefs.contains("top") &&
             prefs.contains("right") && prefs.contains("bottom")
         val savedRegion = android.graphics.RectF(
@@ -168,7 +168,9 @@ class CaptureAndTrackService : Service() {
                 kotlin.math.abs(a.right - b.right) < 0.002f &&
                 kotlin.math.abs(a.bottom - b.bottom) < 0.002f
         val priorDefault = android.graphics.RectF(0.36f, 0.05f, 0.64f, 0.82f)
-        val migrate = hasSavedRegion && (matches(savedRegion, oldDefault) || matches(savedRegion, priorDefault))
+        val priorWideDefault = android.graphics.RectF(0.36f, 0.19f, 0.64f, 0.92f)
+        val migrate = hasSavedRegion && (matches(savedRegion, oldDefault) ||
+            matches(savedRegion, priorDefault) || matches(savedRegion, priorWideDefault))
         val region = if (!hasSavedRegion || migrate) newDefault else savedRegion
         if (migrate) prefs.edit()
             .putFloat("left", newDefault.left).putFloat("top", newDefault.top)
