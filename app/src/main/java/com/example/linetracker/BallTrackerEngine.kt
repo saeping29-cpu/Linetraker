@@ -45,7 +45,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             if (n < 2) return 0f to 0f
             val b = points[n - 1]
             val a = points[n - 2]
-            val dt = (b.t - a.t).coerceAtLeast(1).toFloat()
+            val dt = (b.t - a.t).coerceAtLeast(1L).toFloat()
             return ((b.x - a.x) / dt) to ((b.y - a.y) / dt)
         }
 
@@ -54,14 +54,14 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             val b = points[n - 1]
             if (n < 2) return b.x to b.y
             val a = points[n - 2]
-            val dt2 = (b.t - a.t).coerceAtLeast(1).toFloat()
+            val dt2 = (b.t - a.t).coerceAtLeast(1L).toFloat()
             val vx2 = (b.x - a.x) / dt2
             val vy2 = (b.y - a.y) / dt2
-            val ahead = (t - b.t).coerceIn(0, 180).toFloat()
+            val ahead = (t - b.t).coerceIn(0L, 180L).toFloat()
 
             if (n >= 3) {
                 val p0 = points[n - 3]
-                val dt1 = (a.t - p0.t).coerceAtLeast(1).toFloat()
+                val dt1 = (a.t - p0.t).coerceAtLeast(1L).toFloat()
                 val vx1 = (a.x - p0.x) / dt1
                 val vy1 = (a.y - p0.y) / dt1
                 val midDt = ((dt1 + dt2) * 0.5f).coerceAtLeast(1f)
@@ -225,7 +225,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     if (isLowerZone && box.height > box.width * 1.35) {
                         effRadius = (box.width * 0.5f).coerceAtLeast(3f * scale.toFloat())
                         detX = box.x + box.width * 0.5
-                        detY = (box.y + box.height - effRadius).coerceAtLeast(box.y + box.height * 0.5)
+                        detY = (box.y + box.height - effRadius.toDouble()).coerceAtLeast(box.y + box.height * 0.5)
                     }
 
                     // Local contrast & batter's-eye dark background bonus
@@ -385,7 +385,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     private fun result(track: Track, predicted: Boolean): BallDetectionResult {
         val last = track.last()
-        val (vx, vy) = track.velocity()
+        val (_, vy) = track.velocity()
         val zoneLeft = screenWidth * strikeZoneRatio.left
         val zoneRight = screenWidth * strikeZoneRatio.right
         val zoneTop = screenHeight * strikeZoneRatio.top
