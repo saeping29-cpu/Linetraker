@@ -13,13 +13,43 @@ import org.opencv.core.Rect;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
 
-/** Experimental landscape detector. Coordinates are measured on the current frame. */
+/** Landscape detector. All image operations are confined to the selected region. */
 public final class ForestBallDetector {
-    private static final int W = 960, H = 540, X0 = 360, Y0 = 145, X1 = 610, Y1 = 445;
-    private final BallForest model;
-    private Mat previous1, previous2;
+    private static final int W = 960, H = 540;
+    private static final int X0 = (W * DetectionRegion.LEFT + 99) / 100;
+    private static final int Y0 = (H * DetectionRegion.TOP + 99) / 100;
+    private static final int X1 = W * DetectionRegion.RIGHT / 100;
+    private static final int Y1 = H * DetectionRegion.BOTTOM / 100;
+    private static final int RW = X1 - X0, RH = Y1 - Y0;
+    // Bounded inference cost. Selection uses the existing local-contrast score.
+    private static final int MAX_CANDIDATES = 75;
+    private static final int MIN_FULL_CANDIDATES = 12;
+    private static final double GATE_THRESHOLD = 0.04;
+    private static final Size PATCH = new Size(17,17), COLOR_PATCH = new Size(9,9);
+    private static final Size FEATURE_SIZE = new Size(31,31), SMALL = new Size(9,9);
+    private static final Size GRAD_SIZE = new Size(4,4), TEMP_SIZE = new Size(7,7);
+    private static final Size AUTO_KERNEL = new Size(0,0);
+    private static final double[] SIGMAS = {1.5, 4, 8};
+
+    private final BallForest model, gate;
+    // Reuse native allocations across candidates and frames on the vision thread.
+    private final Mat scaled=new Mat(), image=new Mat(), gray=new Mat(), fl=new Mat();
+    private final Mat base=new Mat(), blur=new Mat(), diff=new Mat(), score=new Mat(), dilated=new Mat();
+    private final Mat kernel=Mat.ones(5,5,CvType.CV_8U);
+    private final Mat patch=new Mat(), patchGray=new Mat(), resized=new Mat();
+    private final Mat a=new Mat(), old=new Mat(), small=new Mat(), gx=new Mat(), gy=new Mat();
+    private final Mat mag=new Mat(), grad=new Mat(), colorPatch=new Mat(), hsv=new Mat();
+    private final Mat delta=new Mat(), tiny=new Mat(), absolute=new Mat();
+    private final Mat[] work = {scaled,image,gray,fl,base,blur,diff,score,dilated,kernel,
+        patch,patchGray,resized,a,old,small,gx,gy,mag,grad,colorPatch,hsv,delta,tiny,absolute};
+    private Mat previous1=new Mat(), previous2=new Mat();
     private long time1, time2;
-    private int count;
+    private int count, lastWidth, lastHeight;
+    private final float[] scoreValues=new float[RW*RH], peakValues=new float[RW*RH];
+    private final float[] smallValues=new float[81], sorted=new float[81], gradValues=new float[16];
+    private final float[] aValues=new float[31*31], tinyValues=new float[49];
+    private final float[][] featureCache=new float[MAX_CANDIDATES][202];
+
     public static final class Detection {
         public final float x, y;
         public final double score;
@@ -28,142 +58,157 @@ public final class ForestBallDetector {
     private static final class Candidate {
         final int x, y;
         final float score;
+        int index;
+        double gateScore;
+        boolean selected;
         Candidate(int x, int y, float score) { this.x=x; this.y=y; this.score=score; }
     }
     public ForestBallDetector(Context context) throws IOException {
         model = new BallForest(context.getAssets().open("ball_forest_landscape.bin"));
+        gate = new BallForest(context.getAssets().open("ball_gate_landscape.bin"));
     }
     public int candidateCount() { return count; }
-    private static Mat temp(ArrayList<Mat> pool) {
-        Mat m = new Mat(); pool.add(m); return m;
-    }
-    private static Mat crop(Mat image, float x, float y, ArrayList<Mat> pool) {
-        Mat patch=temp(pool), gray=temp(pool), resized=temp(pool), result=temp(pool);
-        Imgproc.getRectSubPix(image, new Size(17,17), new Point(x,y), patch);
-        Imgproc.cvtColor(patch, gray, Imgproc.COLOR_BGR2GRAY);
-        Imgproc.resize(gray, resized, new Size(31,31), 0, 0, Imgproc.INTER_LINEAR);
+
+    private void crop(Mat source, int x, int y, Mat result) {
+        Imgproc.getRectSubPix(source, PATCH, new Point(x,y), patch);
+        Imgproc.cvtColor(patch, patchGray, Imgproc.COLOR_BGR2GRAY);
+        Imgproc.resize(patchGray, resized, FEATURE_SIZE, 0, 0, Imgproc.INTER_LINEAR);
         resized.convertTo(result, CvType.CV_32F, 1.0/255.0);
-        return result;
-    }
-    private static float[] values(Mat m, int n) {
-        float[] v=new float[n]; m.get(0,0,v); return v;
     }
     private static double mean(float[] v) {
-        double sum=0; for(float a:v) sum+=a; return sum/v.length;
+        double sum=0; for(float z:v) sum+=z; return sum/v.length;
     }
     private static double std(float[] v, double mean) {
-        double sum=0; for(float a:v) sum+=(a-mean)*(a-mean);
+        double sum=0; for(float z:v) sum+=(z-mean)*(z-mean);
         return Math.sqrt(sum/v.length);
     }
-    private float[] features(Mat image, int x, int y, long now) {
-        ArrayList<Mat> pool=new ArrayList<>();
-        try {
-            Mat a=crop(image,x,y,pool), small=temp(pool);
-            Imgproc.resize(a,small,new Size(9,9),0,0,Imgproc.INTER_AREA);
-            float[] s=values(small,81), sorted=s.clone();
-            Arrays.sort(sorted);
-            double center=sorted[40], sd=Math.max(std(s,mean(s)),.03);
-            float[] f=new float[202]; int j=0;
-            for(float v:s) f[j++]=(float)((v-center)/sd);
-            Mat gx=temp(pool), gy=temp(pool), mag=temp(pool), grad=temp(pool);
-            Imgproc.Sobel(a,gx,CvType.CV_32F,1,0);
-            Imgproc.Sobel(a,gy,CvType.CV_32F,0,1);
-            Core.magnitude(gx,gy,mag);
-            Imgproc.resize(mag,grad,new Size(4,4),0,0,Imgproc.INTER_AREA);
-            for(float v:values(grad,16)) f[j++]=v;
-            float[] av=values(a,31*31);
-            double am=mean(av), middle=0, max=0;
-            for(int row=0;row<31;row++) for(int col=0;col<31;col++) {
-                float v=av[row*31+col]; max=Math.max(max,v);
-                if(row>=12 && row<19 && col>=12 && col<19) middle+=v;
-            }
-            Mat patch=temp(pool), hsv=temp(pool);
-            Imgproc.getRectSubPix(image,new Size(9,9),new Point(x,y),patch);
-            Imgproc.cvtColor(patch,hsv,Imgproc.COLOR_BGR2HSV);
-            f[j++]=(float)am; f[j++]=(float)std(av,am);
-            f[j++]=(float)(middle/49); f[j++]=(float)max;
-            f[j++]=(float)(Core.mean(hsv).val[1]/255.0);
-            Mat[] history={previous1,previous2}; long[] times={time1,time2};
-            for(int k=0;k<2;k++) {
-                if(history[k]==null || now-times[k]<=0 || now-times[k]>500) { j+=50; continue; }
-                Mat old=crop(history[k],x,y,pool), delta=temp(pool), tiny=temp(pool), absolute=temp(pool);
-                Core.subtract(a,old,delta);
-                Imgproc.resize(delta,tiny,new Size(7,7),0,0,Imgproc.INTER_AREA);
-                for(float v:values(tiny,49)) f[j++]=v;
-                Core.absdiff(a,old,absolute);
-                f[j++]=(float)Core.mean(absolute).val[0];
-            }
-            return f;
-        } finally { for(Mat m:pool) m.release(); }
-    }
-    private ArrayList<Candidate> candidates(Mat image) {
-        ArrayList<Mat> pool=new ArrayList<>();
-        try {
-            Mat region=new Mat(image,new Rect(X0,Y0,X1-X0,Y1-Y0)); pool.add(region);
-            Mat gray=temp(pool), fl=temp(pool), base=temp(pool), score=temp(pool);
-            Imgproc.cvtColor(region,gray,Imgproc.COLOR_BGR2GRAY);
-            gray.convertTo(fl,CvType.CV_32F);
-            Imgproc.GaussianBlur(fl,base,new Size(0,0),.8);
-            boolean first=true;
-            for(double sigma:new double[]{1.5,4,8}) {
-                Mat blur=temp(pool), diff=temp(pool);
-                Imgproc.GaussianBlur(base,blur,new Size(0,0),sigma);
-                Core.subtract(base,blur,diff);
-                if(first) { diff.copyTo(score); first=false; }
-                else Core.max(score,diff,score);
-            }
-            Mat dilated=temp(pool), kernel=Mat.ones(5,5,CvType.CV_8U); pool.add(kernel);
-            Imgproc.dilate(score,dilated,kernel);
-            int n=(X1-X0)*(Y1-Y0), width=X1-X0;
-            float[] a=values(score,n), b=values(dilated,n);
-            ArrayList<Candidate> all=new ArrayList<>(), out=new ArrayList<>();
-            for(int i=0;i<n;i++) if(a[i]>3 && a[i]==b[i])
-                all.add(new Candidate(X0+i%width,Y0+i/width,a[i]));
-            all.sort(Comparator.comparingDouble((Candidate c)->c.score).reversed()
-                .thenComparing(Comparator.comparingInt((Candidate c)->c.y).reversed())
-                .thenComparing(Comparator.comparingInt((Candidate c)->c.x).reversed()));
-            for(Candidate c:all) {
-                boolean near=false;
-                for(Candidate p:out) if((c.x-p.x)*(c.x-p.x)+(c.y-p.y)*(c.y-p.y)<16) { near=true; break; }
-                if(!near) out.add(c);
-                if(out.size()>=75) break;
-            }
-            return out;
-        } finally { for(Mat m:pool) m.release(); }
-    }
-    public Detection detect(Mat rgba, int screenW, int screenH, long now,
-                            float left, float top, float right, float bottom) {
-        if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH) return null;
-        ArrayList<Mat> pool=new ArrayList<>();
-        Mat image=temp(pool);
-        try {
-            Mat screen=new Mat(rgba,new Rect(0,0,screenW,screenH)); pool.add(screen);
-            Mat resized=temp(pool);
-            Imgproc.resize(screen,resized,new Size(W,H),0,0,Imgproc.INTER_LINEAR);
-            Imgproc.cvtColor(resized,image,Imgproc.COLOR_RGBA2BGR);
-            ArrayList<Candidate> cs=candidates(image);
-            count=cs.size();
-            Candidate best=null; double bestScore=-1;
-            for(Candidate c:cs) {
-                float x=c.x/(float)W, y=c.y/(float)H;
-                if(x<left || x>right || y<top || y>bottom) continue;
-                double p=model.predict(features(image,c.x,c.y,now));
-                if(p>bestScore) { bestScore=p; best=c; }
-            }
-            return best!=null && bestScore>=.6 ?
-                new Detection(best.x*(float)screenW/W,best.y*(float)screenH/H,bestScore) : null;
-        } finally {
-            if(!image.empty()) {
-                if(previous2!=null) previous2.release();
-                previous2=previous1; time2=time1;
-                previous1=image.clone(); time1=now;
-            }
-            for(Mat m:pool) m.release();
+    // The cheap stage uses only the spatial descriptor and color statistics.
+    private void cheapFeatures(int x, int y, float[] feature) {
+        crop(image,x,y,a);
+        Imgproc.resize(a,small,SMALL,0,0,Imgproc.INTER_AREA);
+        small.get(0,0,smallValues);
+        System.arraycopy(smallValues,0,sorted,0,81);
+        Arrays.sort(sorted);
+        double center=sorted[40], sd=Math.max(std(smallValues,mean(smallValues)),.03);
+        for(int i=0;i<81;i++) feature[i]=(float)((smallValues[i]-center)/sd);
+        a.get(0,0,aValues);
+        double am=mean(aValues), middle=0, max=0;
+        for(int row=0;row<31;row++) for(int col=0;col<31;col++) {
+            float v=aValues[row*31+col]; max=Math.max(max,v);
+            if(row>=12 && row<19 && col>=12 && col<19) middle+=v;
         }
+        Imgproc.getRectSubPix(image,COLOR_PATCH,new Point(x,y),colorPatch);
+        Imgproc.cvtColor(colorPatch,hsv,Imgproc.COLOR_BGR2HSV);
+        feature[97]=(float)am; feature[98]=(float)std(aValues,am);
+        feature[99]=(float)(middle/49); feature[100]=(float)max;
+        feature[101]=(float)(Core.mean(hsv).val[1]/255.0);
+    }
+    private void fullFeatures(int x, int y, long now, float[] feature) {
+        crop(image,x,y,a);
+        Imgproc.Sobel(a,gx,CvType.CV_32F,1,0);
+        Imgproc.Sobel(a,gy,CvType.CV_32F,0,1);
+        Core.magnitude(gx,gy,mag);
+        Imgproc.resize(mag,grad,GRAD_SIZE,0,0,Imgproc.INTER_AREA);
+        grad.get(0,0,gradValues);
+        System.arraycopy(gradValues,0,feature,81,16);
+        int j=temporal(previous1,time1,x,y,now,feature,102);
+        temporal(previous2,time2,x,y,now,feature,j);
+    }
+    private int temporal(Mat history, long time, int x, int y, long now, float[] feature, int j) {
+        if(time==0 || now-time<=0 || now-time>500 || history.empty()) {
+            Arrays.fill(feature,j,j+50,0f);
+            return j+50;
+        }
+        crop(history,x,y,old);
+        Core.subtract(a,old,delta);
+        Imgproc.resize(delta,tiny,TEMP_SIZE,0,0,Imgproc.INTER_AREA);
+        tiny.get(0,0,tinyValues);
+        for(float v:tinyValues) feature[j++]=v;
+        Core.absdiff(a,old,absolute);
+        feature[j++]=(float)Core.mean(absolute).val[0];
+        return j;
+    }
+    private ArrayList<Candidate> candidates() {
+        Imgproc.cvtColor(image,gray,Imgproc.COLOR_BGR2GRAY);
+        gray.convertTo(fl,CvType.CV_32F);
+        Imgproc.GaussianBlur(fl,base,AUTO_KERNEL,.8);
+        boolean first=true;
+        for(double sigma:SIGMAS) {
+            Imgproc.GaussianBlur(base,blur,AUTO_KERNEL,sigma);
+            Core.subtract(base,blur,diff);
+            if(first) { diff.copyTo(score); first=false; }
+            else Core.max(score,diff,score);
+        }
+        Imgproc.dilate(score,dilated,kernel);
+        score.get(0,0,scoreValues); dilated.get(0,0,peakValues);
+        ArrayList<Candidate> peaks=new ArrayList<>(), selected=new ArrayList<>();
+        for(int i=0;i<scoreValues.length;i++) {
+            if(scoreValues[i]>3 && scoreValues[i]==peakValues[i])
+                peaks.add(new Candidate(i%RW,i/RW,scoreValues[i]));
+        }
+        peaks.sort(Comparator.comparingDouble((Candidate c)->c.score).reversed()
+            .thenComparing(Comparator.comparingInt((Candidate c)->c.y).reversed())
+            .thenComparing(Comparator.comparingInt((Candidate c)->c.x).reversed()));
+        for(Candidate c:peaks) {
+            boolean near=false;
+            for(Candidate p:selected)
+                if((c.x-p.x)*(c.x-p.x)+(c.y-p.y)*(c.y-p.y)<16) { near=true; break; }
+            if(!near) selected.add(c);
+            if(selected.size()>=MAX_CANDIDATES) break;
+        }
+        return selected;
+    }
+    public Detection detect(Mat rgba, int screenW, int screenH, long now) {
+        count=0;
+        if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH) return null;
+        if(lastWidth!=screenW || lastHeight!=screenH) {
+            reset(); lastWidth=screenW; lastHeight=screenH;
+        }
+        int left=(screenW*DetectionRegion.LEFT+99)/100;
+        int top=(screenH*DetectionRegion.TOP+99)/100;
+        int right=screenW*DetectionRegion.RIGHT/100;
+        int bottom=screenH*DetectionRegion.BOTTOM/100;
+        if(right<=left || bottom<=top) return null;
+        Mat region=new Mat(rgba,new Rect(left,top,right-left,bottom-top));
+        try {
+            Imgproc.resize(region,scaled,new Size(RW,RH),0,0,Imgproc.INTER_LINEAR);
+            Imgproc.cvtColor(scaled,image,Imgproc.COLOR_RGBA2BGR);
+        } finally { region.release(); }
+        ArrayList<Candidate> cs=candidates();
+        // Rank all peaks cheaply, then run the full forest on the most promising ones.
+        for(int i=0;i<cs.size();i++) {
+            Candidate c=cs.get(i); c.index=i;
+            cheapFeatures(c.x,c.y,featureCache[i]);
+            c.gateScore=gate.predict(featureCache[i]);
+            c.selected=c.gateScore>=GATE_THRESHOLD;
+        }
+        ArrayList<Candidate> ranked=new ArrayList<>(cs);
+        ranked.sort(Comparator.comparingDouble((Candidate c)->c.gateScore).reversed()
+            .thenComparingInt(c->c.index));
+        for(int i=0;i<Math.min(MIN_FULL_CANDIDATES,ranked.size());i++) ranked.get(i).selected=true;
+        Candidate best=null; double bestScore=-1;
+        count=0;
+        for(Candidate c:cs) {
+            if(!c.selected) continue;
+            count++;
+            float[] feature=featureCache[c.index];
+            fullFeatures(c.x,c.y,now,feature);
+            double p=model.predict(feature);
+            if(p>bestScore) { bestScore=p; best=c; }
+        }
+        // Rotate reusable history buffers after inference on the current frame.
+        Mat swap=previous2; previous2=previous1; previous1=swap;
+        time2=time1; time1=now; image.copyTo(previous1);
+        return best!=null && bestScore>=.6 ?
+            new Detection(left+best.x*(right-left)/(float)RW,
+                          top+best.y*(bottom-top)/(float)RH,bestScore) : null;
     }
     public void reset() {
-        if(previous1!=null) previous1.release();
-        if(previous2!=null) previous2.release();
-        previous1=null; previous2=null; time1=0; time2=0; count=0;
+        previous1.release(); previous2.release();
+        time1=0; time2=0; count=0; lastWidth=0; lastHeight=0;
+    }
+    public void close() {
+        reset();
+        for(Mat m:work) m.release();
     }
 }

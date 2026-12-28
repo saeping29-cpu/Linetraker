@@ -168,7 +168,7 @@ class FloatingControlPanelView(
         }
         addView(infoText)
         addView(Button(context).apply {
-            text = "탐지 범위 조정"
+            text = "탐지 범위 확인"
             textSize = 11f
             setOnClickListener { onAdjustRegion() }
         })

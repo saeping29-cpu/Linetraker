@@ -23,7 +23,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     } else null
     private var forestFailed = false
     val isForestActive: Boolean get() = forest != null
-    var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
+    val roiRatio = DetectionRegion.bounds()
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
     var latencyOffsetMs = 70L
@@ -60,8 +60,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         val detector = forest
         if (detector != null) {
             try {
-                val hit = detector.detect(rgbaFrame, screenWidth, screenHeight, timestampMs,
-                    roiRatio.left, roiRatio.top, roiRatio.right, roiRatio.bottom)
+                val hit = detector.detect(rgbaFrame, screenWidth, screenHeight, timestampMs)
                 candidateCount = detector.candidateCount()
                 sceneChanging = false
                 if (hit == null) return null
@@ -289,5 +288,5 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         sceneUntil = 0
         candidateCount = 0
     }
-    fun close() { reset(); kernel.release() }
+    fun close() { reset(); forest?.close(); kernel.release() }
 }

@@ -7,7 +7,7 @@ import android.view.View
 class BallOverlayHudView(context: Context) : View(context) {
 
     var showRoiGuide = true
-    var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
+    var roiRatio = DetectionRegion.bounds()
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
 
