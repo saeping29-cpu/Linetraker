@@ -76,13 +76,14 @@ class CaptureAndTrackService : Service() {
         screenHeight = metrics.heightPixels
         screenDensity = metrics.densityDpi
 
-        trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this)
+        visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+        visionHandler = Handler(visionThread.looper)
+
+        trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this, visionHandler)
         android.widget.Toast.makeText(this,
             if (trackerEngine.isForestActive) "학습 모델 시험 모드 · 자동 타격 꺼짐" else "기존 탐지 모드",
             android.widget.Toast.LENGTH_LONG).show()
 
-        visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
-        visionHandler = Handler(visionThread.looper)
 
         setupOverlayHud()
         setupFloatingControlPanel()

@@ -1,6 +1,7 @@
 package com.example.linetracker
 
 import android.content.Context
+import android.os.Handler
 import android.util.Log
 import android.graphics.RectF
 import org.opencv.core.*
@@ -16,9 +17,10 @@ data class BallDetectionResult(
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false
 )
 
-class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int, context: Context? = null) {
-    private var forest: ForestBallDetector? = if (context != null && screenWidth > screenHeight) {
-        try { ForestBallDetector(context) }
+class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
+    context: Context? = null, historyHandler: Handler? = null) {
+    private var forest: ForestBallDetector? = if (context != null && historyHandler != null && screenWidth > screenHeight) {
+        try { ForestBallDetector(context, historyHandler) }
         catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); null }
     } else null
     private var forestFailed = false

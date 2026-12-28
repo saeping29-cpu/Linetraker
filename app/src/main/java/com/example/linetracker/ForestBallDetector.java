@@ -1,6 +1,7 @@
 package com.example.linetracker;
 
 import android.content.Context;
+import android.os.Handler;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -42,8 +43,7 @@ public final class ForestBallDetector {
     private final Mat delta=new Mat(), tiny=new Mat(), absolute=new Mat();
     private final Mat[] work = {scaled,image,gray,fl,base,blur,diff,score,dilated,kernel,
         patch,patchGray,resized,a,old,small,gx,gy,mag,grad,colorPatch,hsv,delta,tiny,absolute};
-    private Mat previous1=new Mat(), previous2=new Mat();
-    private long time1, time2;
+    private final RegionFrameHistory history;
     private int count, lastWidth, lastHeight;
     private final float[] scoreValues=new float[RW*RH], peakValues=new float[RW*RH];
     private final float[] smallValues=new float[81], sorted=new float[81], gradValues=new float[16];
@@ -63,7 +63,8 @@ public final class ForestBallDetector {
         boolean selected;
         Candidate(int x, int y, float score) { this.x=x; this.y=y; this.score=score; }
     }
-    public ForestBallDetector(Context context) throws IOException {
+    public ForestBallDetector(Context context, Handler handler) throws IOException {
+        history = new RegionFrameHistory(handler);
         model = new BallForest(context.getAssets().open("ball_forest_landscape.bin"));
         gate = new BallForest(context.getAssets().open("ball_gate_landscape.bin"));
     }
@@ -111,11 +112,11 @@ public final class ForestBallDetector {
         Imgproc.resize(mag,grad,GRAD_SIZE,0,0,Imgproc.INTER_AREA);
         grad.get(0,0,gradValues);
         System.arraycopy(gradValues,0,feature,81,16);
-        int j=temporal(previous1,time1,x,y,now,feature,102);
-        temporal(previous2,time2,x,y,now,feature,j);
+        int j=temporal(history.recent(0),history.timestamp(0),x,y,now,feature,102);
+        temporal(history.recent(1),history.timestamp(1),x,y,now,feature,j);
     }
     private int temporal(Mat history, long time, int x, int y, long now, float[] feature, int j) {
-        if(time==0 || now-time<=0 || now-time>500 || history.empty()) {
+        if(history==null || time==0 || now-time<=0 || now-time>500 || history.empty()) {
             Arrays.fill(feature,j,j+50,0f);
             return j+50;
         }
@@ -161,6 +162,7 @@ public final class ForestBallDetector {
     public Detection detect(Mat rgba, int screenW, int screenH, long now) {
         count=0;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH) return null;
+        history.prune(now);
         if(lastWidth!=screenW || lastHeight!=screenH) {
             reset(); lastWidth=screenW; lastHeight=screenH;
         }
@@ -196,16 +198,15 @@ public final class ForestBallDetector {
             double p=model.predict(feature);
             if(p>bestScore) { bestScore=p; best=c; }
         }
-        // Rotate reusable history buffers after inference on the current frame.
-        Mat swap=previous2; previous2=previous1; previous1=swap;
-        time2=time1; time1=now; image.copyTo(previous1);
+        // Never retain the screen Mat. Only the cropped ROI is copied.
+        history.append(image,now);
         return best!=null && bestScore>=.6 ?
             new Detection(left+best.x*(right-left)/(float)RW,
                           top+best.y*(bottom-top)/(float)RH,bestScore) : null;
     }
     public void reset() {
-        previous1.release(); previous2.release();
-        time1=0; time2=0; count=0; lastWidth=0; lastHeight=0;
+        history.clear();
+        count=0; lastWidth=0; lastHeight=0;
     }
     public void close() {
         reset();
