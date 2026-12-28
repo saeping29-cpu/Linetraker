@@ -232,7 +232,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     else if (source == "LOCAL_PEAK") peakComponents += (count - 1).coerceAtLeast(0)
                     val labelIds = IntArray(width * height)
                     labels.get(0, 0, labelIds)
-                    val statValues = DoubleArray(count * 5)
+                    // connectedComponentsWithStats returns CV_32S statistics.
+                    // Reading this Mat into a DoubleArray throws at runtime.
+                    val statValues = IntArray(count * 5)
                     val centroidValues = DoubleArray(count * 2)
                     stats.get(0, 0, statValues)
                     centroids.get(0, 0, centroidValues)
