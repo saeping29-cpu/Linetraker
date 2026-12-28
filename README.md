@@ -1,13 +1,25 @@
-# Ball Tracker (LineTracker v1.0)
+# LineTracker 학습 모델 시험판
 
-## 포함된 파일 구조
-- `app/build.gradle.kts`: OpenCV Android SDK (`org.opencv:opencv:4.10.0`) 및 Android SDK 35 설정
-- `app/src/main/AndroidManifest.xml`: `SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `BIND_ACCESSIBILITY_SERVICE` 권한 선언
-- `app/src/main/res/xml/accessibility_service_config.xml`: 제스처 디스패치(`canPerformGestures="true"`) 설정
-- `app/src/main/java/com/example/linetracker/`
-  - `MainActivity.kt`: 권한 2종(오버레이/접근성) 안내 및 `MediaProjection` 실행 런처
-  - `CaptureAndTrackService.kt`: 포그라운드 화면 캡처 루프 및 오버레이/자동 스윙 연동
-  - `BallTrackerEngine.kt`: ROI 크롭, Frame Differencing, HSV 흰색 필터, 궤적 외삽 기반 스트라이크/볼 판정
-  - `BallOverlayHudView.kt`: ROI/스트라이크 존 가이드 + 공 위치에 초록색(STRIKE)/빨간색(BALL) 실시간 오버레이 렌더링
-  - `FloatingControlPanelView.kt`: 우측 상단 드래그 가능 컨트롤 창 (START/STOP, Swing Y-Threshold, Delay(ms), Auto-Swing 토글)
-  - `AutoSwingAccessibilityService.kt`: 스트라이크 판정 및 임계점 도달 시 타격 좌표 자동 탭 실행
+기존 Android 프로젝트에 가로 영상용 ExtraTrees 모델과 OpenCV 특징 추출 코드를 추가했습니다. 현재 프레임에서 찾은 위치만 표시하며, 이 시험 모드에서는 자동 타격을 실행하지 않습니다.
+
+## 빌드
+
+JDK 17, Android SDK 35, Gradle 8.9가 필요합니다.
+
+- 로컬에서 `gradle :app:assembleDebug` 실행
+- 또는 GitHub 저장소에 이 프로젝트를 올리고 Actions의 Android debug build 실행
+- APK는 `app/build/outputs/apk/debug/` 또는 Actions의 LineTracker-debug 아티팩트에서 확인
+
+## 확인한 내용
+
+- Java 모델 판정기를 컴파일하고 임의 입력 200개에서 원래 scikit-learn 모델과 비교했습니다. 최대 확률 차이는 약 5.6e-17입니다.
+- 가로 영상 학습 데이터 재생에서 정답 위치 45, 오검출 15, 놓침 34였습니다. 정답 판정 허용 거리는 960×540 기준 8픽셀입니다. 학습에 사용한 영상이라 독립 성능 평가가 아닙니다.
+- Android SDK와 실제 태블릿이 없는 환경에서 작성했습니다. APK 빌드, Android OpenCV 실행, 실시간 속도와 실제 게임 화면 정확도는 확인하지 못했습니다.
+
+## 적용 범위
+
+- 가로 화면에서만 학습 모델을 사용합니다. 세로 화면은 기존 탐지기를 사용합니다.
+- 학습 모델은 960×540으로 맞춘 화면의 제한된 영역에서 후보를 찾습니다. 게임 화면 배치가 다르거나 탐지 영역이 어긋나면 놓칠 수 있습니다.
+- 서비스 시작 시 학습 모델 시험 모드 또는 기존 탐지 모드가 표시됩니다. 학습 모델 시험 모드에서는 자동 타격을 꺼 둡니다.
+- 모델 추론 중 오류가 나면 해당 서비스 세션의 탐지를 중단합니다. 추적을 종료하고 다시 시작한 뒤 Android 로그의 LineTracker 항목을 확인하세요.
+- 원래 프로젝트의 탐지 범위와 스트라이크존 설정을 유지합니다.

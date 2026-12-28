@@ -76,7 +76,10 @@ class CaptureAndTrackService : Service() {
         screenHeight = metrics.heightPixels
         screenDensity = metrics.densityDpi
 
-        trackerEngine = BallTrackerEngine(screenWidth, screenHeight)
+        trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this)
+        android.widget.Toast.makeText(this,
+            if (trackerEngine.isForestActive) "학습 모델 시험 모드 · 자동 타격 꺼짐" else "기존 탐지 모드",
+            android.widget.Toast.LENGTH_LONG).show()
         val prefs = getSharedPreferences("tracking_region", MODE_PRIVATE)
         val region = android.graphics.RectF(
             prefs.getFloat("left", 0.41f), prefs.getFloat("top", 0.30f),

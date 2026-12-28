@@ -1,5 +1,7 @@
 package com.example.linetracker
 
+import android.content.Context
+import android.util.Log
 import android.graphics.RectF
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
@@ -14,7 +16,13 @@ data class BallDetectionResult(
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false
 )
 
-class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int) {
+class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int, context: Context? = null) {
+    private var forest: ForestBallDetector? = if (context != null && screenWidth > screenHeight) {
+        try { ForestBallDetector(context) }
+        catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); null }
+    } else null
+    private var forestFailed = false
+    val isForestActive: Boolean get() = forest != null
     var roiRatio = RectF(0.41f, 0.30f, 0.59f, 0.75f)
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
@@ -48,6 +56,30 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private val scale = (screenWidth / 960.0).coerceIn(0.5, 3.0)
 
     fun processFrame(rgbaFrame: Mat, timestampMs: Long): BallDetectionResult? {
+        if (forestFailed) return null
+        val detector = forest
+        if (detector != null) {
+            try {
+                val hit = detector.detect(rgbaFrame, screenWidth, screenHeight, timestampMs,
+                    roiRatio.left, roiRatio.top, roiRatio.right, roiRatio.bottom)
+                candidateCount = detector.candidateCount()
+                sceneChanging = false
+                if (hit == null) return null
+                val inside = hit.x >= screenWidth * strikeZoneRatio.left &&
+                    hit.x <= screenWidth * strikeZoneRatio.right &&
+                    hit.y >= screenHeight * strikeZoneRatio.top &&
+                    hit.y <= screenHeight * strikeZoneRatio.bottom
+                // Experimental model is observation-only. Do not trigger automatic swings.
+                return BallDetectionResult(hit.x, hit.y, 4f * screenWidth / 960f,
+                    inside, hit.x, hit.y, false, false)
+            } catch (e: Exception) {
+                Log.e("LineTracker", "Forest inference failed; restart tracking to retry", e)
+                detector.reset()
+                forestFailed = true
+                candidateCount = 0
+                return null
+            }
+        }
         val left = (screenWidth * roiRatio.left).toInt().coerceIn(0, screenWidth - 1)
         val top = (screenHeight * roiRatio.top).toInt().coerceIn(0, screenHeight - 1)
         val width = (screenWidth * roiRatio.width()).toInt().coerceIn(1, screenWidth - left)
@@ -247,6 +279,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     fun reset() {
+        forest?.reset()
         tracks.clear()
         locked = null
         previous?.release()
