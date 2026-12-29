@@ -12,6 +12,7 @@ import org.opencv.core.Mat;
 import org.opencv.core.Point;
 import org.opencv.core.Rect;
 import org.opencv.core.Size;
+import org.opencv.core.Scalar;
 import org.opencv.imgproc.Imgproc;
 
 /** Landscape detector. All image operations are confined to the selected region. */
@@ -41,9 +42,15 @@ public final class ForestBallDetector {
     private final Mat a=new Mat(), old=new Mat(), small=new Mat(), gx=new Mat(), gy=new Mat();
     private final Mat mag=new Mat(), grad=new Mat(), colorPatch=new Mat(), hsv=new Mat();
     private final Mat delta=new Mat(), tiny=new Mat(), absolute=new Mat();
-    private final Mat[] work = {scaled,image,gray,fl,base,blur,diff,score,dilated,kernel,
-        patch,patchGray,resized,a,old,small,gx,gy,mag,grad,colorPatch,hsv,delta,tiny,absolute};
     private final RegionFrameHistory history;
+    private final BallTrackletSelector selector=new BallTrackletSelector();
+    private final Mat sceneSmall=new Mat(), scenePrevious=new Mat(), sceneDelta=new Mat();
+    private final Mat redLow=new Mat(), redHigh=new Mat(), redMask=new Mat();
+    private final Size SCENE_SIZE=new Size(38,69);
+    private boolean hasScenePrevious;
+    private final Mat[] work = {scaled,image,gray,fl,base,blur,diff,score,dilated,kernel,
+        patch,patchGray,resized,a,old,small,gx,gy,mag,grad,colorPatch,hsv,delta,tiny,absolute,
+        sceneSmall,scenePrevious,sceneDelta,redLow,redHigh,redMask};
     private int count, lastWidth, lastHeight;
     private final float[] scoreValues=new float[RW*RH], peakValues=new float[RW*RH];
     private final float[] smallValues=new float[81], sorted=new float[81], gradValues=new float[16];
@@ -159,6 +166,35 @@ public final class ForestBallDetector {
         }
         return selected;
     }
+    /** Broad red announcement bars can resemble a moving ball. */
+    private boolean announcementBanner() {
+        Imgproc.cvtColor(image,hsv,Imgproc.COLOR_BGR2HSV);
+        Core.inRange(hsv,new Scalar(0,95,55),new Scalar(10,255,255),redLow);
+        Core.inRange(hsv,new Scalar(170,95,55),new Scalar(179,255,255),redHigh);
+        Core.bitwise_or(redLow,redHigh,redMask);
+        // Same eight columns and upper band as the video experiment.
+        for(int i=0;i<8;i++) {
+            int x0=10+(132*i)/8, x1=10+(132*(i+1))/8;
+            Mat band=new Mat(redMask,new Rect(x0,40,x1-x0,45));
+            double fraction;
+            try { fraction=Core.countNonZero(band)/(double)((x1-x0)*45); }
+            finally { band.release(); }
+            if(fraction<.35) return false;
+        }
+        return true;
+    }
+    private boolean sceneCut() {
+        Imgproc.cvtColor(image,gray,Imgproc.COLOR_BGR2GRAY);
+        Imgproc.resize(gray,sceneSmall,SCENE_SIZE,0,0,Imgproc.INTER_LINEAR);
+        boolean cut=false;
+        if(hasScenePrevious) {
+            Core.absdiff(sceneSmall,scenePrevious,sceneDelta);
+            cut=Core.mean(sceneDelta).val[0]>14;
+        }
+        sceneSmall.copyTo(scenePrevious);
+        hasScenePrevious=true;
+        return cut;
+    }
     public Detection detect(Mat rgba, int screenW, int screenH, long now) {
         count=0;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH) return null;
@@ -188,24 +224,33 @@ public final class ForestBallDetector {
         ranked.sort(Comparator.comparingDouble((Candidate c)->c.gateScore).reversed()
             .thenComparingInt(c->c.index));
         for(int i=0;i<Math.min(MIN_FULL_CANDIDATES,ranked.size());i++) ranked.get(i).selected=true;
-        Candidate best=null; double bestScore=-1;
+        boolean cut=sceneCut();
+        boolean banner=announcementBanner();
+        ArrayList<BallTrackletSelector.Observation> observations=new ArrayList<>();
         count=0;
-        for(Candidate c:cs) {
-            if(!c.selected) continue;
-            count++;
-            float[] feature=featureCache[c.index];
-            fullFeatures(c.x,c.y,now,feature);
-            double p=model.predict(feature);
-            if(p>bestScore) { bestScore=p; best=c; }
+        if(!banner) {
+            for(Candidate c:cs) {
+                if(!c.selected) continue;
+                count++;
+                float[] feature=featureCache[c.index];
+                fullFeatures(c.x,c.y,now,feature);
+                double p=model.predict(feature);
+                if(p>=.18) observations.add(new BallTrackletSelector.Observation(now,c.x,c.y,p));
+            }
+            observations.sort(Comparator.comparingDouble((BallTrackletSelector.Observation o)->o.score).reversed());
+            if(observations.size()>25) observations.subList(25,observations.size()).clear();
         }
-        // Never retain the screen Mat. Only the cropped ROI is copied.
+        BallTrackletSelector.Observation hit=selector.select(observations,banner,cut);
+        // Keep only the cropped ROI, including during banners, for model features.
         history.append(image,now);
-        return best!=null && bestScore>=.6 ?
-            new Detection(left+best.x*(right-left)/(float)RW,
-                          top+best.y*(bottom-top)/(float)RH,bestScore) : null;
+        return hit==null ? null :
+            new Detection(left+hit.x*(right-left)/(float)RW,
+                          top+hit.y*(bottom-top)/(float)RH,hit.score);
     }
     public void reset() {
         history.clear();
+        selector.reset();
+        hasScenePrevious=false;
         count=0; lastWidth=0; lastHeight=0;
     }
     public void close() {
