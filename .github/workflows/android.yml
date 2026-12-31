@@ -65,6 +65,11 @@ jobs:
           mkdir -p /tmp/guess-tests
           javac -d /tmp/guess-tests app/src/main/java/com/example/linetracker/{GameGuessHitDetector,GameStrikeZoneDetector,PitchForecastModel}.java tools/GameGuessHitDetectorTest.java
           java -cp /tmp/guess-tests com.example.linetracker.GameGuessHitDetectorTest
+      - name: Test release tracking and timing
+        run: |
+          mkdir -p /tmp/release-tests
+          javac -d /tmp/release-tests app/src/main/java/com/example/linetracker/{BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker,PitchForecastModel,SwingDeadline}.java tools/ReleaseTimingTest.java
+          java -cp /tmp/release-tests com.example.linetracker.ReleaseTimingTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |
