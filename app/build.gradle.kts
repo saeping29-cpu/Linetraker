@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "10.0-timing-test"
+        versionCode = 18
+        versionName = "11.0-auto-results"
     }
 
     buildTypes {

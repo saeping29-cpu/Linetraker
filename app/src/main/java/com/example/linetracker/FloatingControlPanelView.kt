@@ -22,9 +22,11 @@ class FloatingControlPanelView(
     private val initialLatency: Long,
     private val onRecordToggle: () -> Unit,
     private val onAdjustRegion: () -> Unit,
+    private val onResultAction: (Int) -> Unit,
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
+    private val resultActions = LinearLayout(context).apply { orientation = VERTICAL; visibility = GONE }
     private var isTracking = true
     private var isAutoSwingEnabled = false
     private val statusDot: TextView
@@ -216,6 +218,21 @@ class FloatingControlPanelView(
             setOnClickListener { onRecordToggle() }
         }
         addView(recordButton)
+
+        val resultButton = Button(context).apply {
+            text = "자동 학습 데이터"
+            setOnClickListener { resultActions.visibility = if(resultActions.visibility == VISIBLE) GONE else VISIBLE }
+        }
+        addView(resultButton)
+        addView(resultActions)
+        for ((label, action) in listOf("판정 영역 지정" to 0, "볼 결과 즉시 등록" to 1,
+                "스트라이크 결과 즉시 등록" to 2, "학습 데이터 내보내기" to 3)) {
+            resultActions.addView(Button(context).apply {
+                text = label
+                textSize = 11f
+                setOnClickListener { onResultAction(action) }
+            })
+        }
 
         // 드래그로 패널 위치 이동
         var initialX = 0

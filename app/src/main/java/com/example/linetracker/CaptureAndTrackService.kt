@@ -73,6 +73,7 @@ class CaptureAndTrackService : Service() {
     @Volatile private var closing = false
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
+    private lateinit var results: AutoResultCollector
     private lateinit var swing: SwingCoordinator
     private lateinit var picker: SwingTargetPicker
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
@@ -108,6 +109,7 @@ class CaptureAndTrackService : Service() {
 
         visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         visionHandler = Handler(visionThread.looper)
+        results = AutoResultCollector(this)
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this, visionHandler)
         android.widget.Toast.makeText(this,
@@ -235,6 +237,7 @@ class CaptureAndTrackService : Service() {
             onAdjustRegion = {
                 RegionCalibrationDialog.show(this)
             },
+            onResultAction = { action -> resultAction(action) },
             onCloseRequested = {
                 stopSelf()
             }
@@ -279,6 +282,7 @@ class CaptureAndTrackService : Service() {
                 val result = try {
                     val analysisStart = SystemClock.elapsedRealtimeNanos()
                     val detection = trackerEngine.processFrame(rgbaMat, now)
+                    results.frame(rgbaMat, now, detection)
                     analysisNs += SystemClock.elapsedRealtimeNanos() - analysisStart
                     blurNs += trackerEngine.lastBlurNs
                     modelNs += trackerEngine.lastModelNs
@@ -481,6 +485,35 @@ class CaptureAndTrackService : Service() {
         }.start()
     }
 
+    private fun resultAction(action: Int) {
+        fun message(text: String) {
+            mainHandler.post { if (!closing) Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+        }
+        when (action) {
+            0 -> picker.showPrompt("최종 판정 글자 영역의 왼쪽 위를 누르세요") { x0, y0 ->
+                picker.showPrompt("같은 영역의 오른쪽 아래를 누르세요") { x1, y1 ->
+                    if (x1 <= x0 || y1 <= y0) message("영역 순서를 확인하세요")
+                    else {
+                        visionHandler.post { results.setRegion(x0,y0,x1,y1) }
+                        message("영역 저장 요청 완료 · 볼/스트라이크 화면을 각각 등록하세요")
+                    }
+                }
+            }
+            1, 2 -> {
+                visionHandler.post { results.armCapture(action) }
+                message("지정 영역을 즉시 등록합니다. 실제 ${if(action==1) "볼" else "스트라이크"} 결과가 보일 때 누르세요")
+            }
+            3 -> visionHandler.post {
+                val copy = results.snapshot()
+                if (copy == null) message("내보낼 투구 데이터가 없습니다")
+                else Thread {
+                    try { saveDiagnostics(copy); message("Download/LineTracker에 저장했습니다") }
+                    catch (_: Exception) { message("내보내기 실패") }
+                }.start()
+            }
+        }
+    }
+
     private fun saveDiagnostics(file: File) {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
@@ -534,6 +567,13 @@ class CaptureAndTrackService : Service() {
         if (::visionHandler.isInitialized) visionHandler.post {
             try { finishRecording() }
             catch (e: Exception) { CrashDiagnostics.recoverable("finish_recording", e) }
+            try {
+                results.close()?.let { file -> Thread {
+                    try { saveDiagnostics(file) } catch (e: Exception) {
+                        android.util.Log.w("AutoResults", "Final export failed", e)
+                    }
+                }.start() }
+            } catch (e: Exception) { CrashDiagnostics.recoverable("close_results", e) }
             try { imageReader?.close() }
             catch (e: Exception) { CrashDiagnostics.recoverable("close_reader", e) }
             try { if (::trackerEngine.isInitialized) trackerEngine.close() }
