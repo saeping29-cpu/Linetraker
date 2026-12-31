@@ -18,7 +18,6 @@ class SwingCoordinator(
 ) {
     private val prefs = context.getSharedPreferences("swing_timing", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
-    private val model = SwingTimingModel()
     private val io = Executors.newSingleThreadExecutor()
     private val eventFile = File(context.cacheDir, "SwingTiming_${System.currentTimeMillis()}.jsonl")
     private val writer = eventFile.bufferedWriter()
@@ -27,9 +26,10 @@ class SwingCoordinator(
     private var enabledAt = 0L
     private var targetY = 0.60f
     private var latency = 70L
-    private var decision: SwingTimingModel.Decision? = null
+    private var decision: PitchForecastModel.Forecast? = null
     private var scheduledAt = -1L
-    private var lastProcessed = -1L
+    private var lastAttemptPitch = -1L
+    private var lastAttemptAt = -1L
     private var lastDispatchAt = -1L
     private var rated = true
     private var lastStatus = ""
@@ -65,8 +65,6 @@ class SwingCoordinator(
     }
     fun setEnabled(value: Boolean): Boolean {
         cancel()
-        model.reset()
-        lastProcessed = -1
         enabled = false
         if (!value) {
             report("자동 타격 꺼짐")
@@ -88,8 +86,6 @@ class SwingCoordinator(
         targetY = y.coerceIn(0.50f, 0.62f)
         latency = delay.coerceIn(0, 150)
         cancel()
-        model.reset()
-        lastProcessed = -1
         if (enabled) { enabledAt = SystemClock.elapsedRealtime(); report("설정 변경 · 대기") }
     }
     fun feedback(value: Int): Boolean {
@@ -107,55 +103,91 @@ class SwingCoordinator(
     fun onFrame(t: Long, hit: BallDetectionResult?) {
         if (!enabled || t < enabledAt || closed) return
         val now = SystemClock.elapsedRealtime()
-        if (t > now || now-t > 55) {
-            cancel(); model.missing(now); return
+        if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
+            cancel()
+            if (lastStatus != "프레임 처리 지연 · 대기") event("stale_frame", "capture_to_decision_ms=${now-t}")
+            report("프레임 처리 지연 · 대기")
+            return
         }
         val pkg = prefs.getString("package", null)
         if (pkg == null || AutoSwingAccessibilityService.instance?.foregroundPackage != pkg) {
             setEnabled(false); report("대상 게임 변경 · 자동 타격 해제"); return
         }
         if (hit == null || hit.isPredicted) {
-            model.missing(t)
-            if (!model.fresh(now)) cancel()
-            return
-        }
-        val left = (0.45-0.42)/0.16*152
-        val right = (0.55-0.42)/0.16*152
-        val line = (targetY-0.24)/0.51*275
-        var d: SwingTimingModel.Decision? = null
-        for (p in hit.observations) {
-            if (p.timeMs <= lastProcessed || p.timeMs < enabledAt) continue
-            d = model.observe(p.timeMs, p.roiX.toDouble(), p.roiY.toDouble(), p.score,
-                left, right, line, latency)
-            lastProcessed = p.timeMs
-        }
-        if (d == null) { cancel(); return }
-        if (now-d.dueMs > 18) {
             cancel()
-            if (lastStatus != "타이밍 지연 · 이번 공 건너뜀")
-                event("late_skip", "관측 시점이 늦음", d.dueMs, d.crossingMs, now-d.dueMs)
-            report("타이밍 지연 · 이번 공 건너뜀")
             return
         }
-        decision = d
-        if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-d.dueMs) >= 6) {
-            main.removeCallbacks(fire)
-            scheduledAt = d.dueMs
-            main.postDelayed(fire, (d.dueMs-now).coerceAtLeast(0))
+        val d = hit.forecast
+        // Predictions are computed on the vision thread from every measured frame.
+        if (d == null || d.firstMs < enabledAt || kotlin.math.abs(hit.predictedImpactY / height - targetY) > .002f) {
+            cancel()
+            if (lastAttemptAt < 0 || now-lastAttemptAt > 600) report("공 궤적 관측 중")
+            return
         }
-        report("타격 시점 계산 중")
+        if (d.pitchId == lastAttemptPitch || (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
+            cancel()
+            return
+        }
+        if (d.call != PitchForecastModel.Call.STRIKE) {
+            cancel()
+            report(if (d.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
+            return
+        }
+        val due = SwingDeadline.due(d, latency)
+        when (SwingDeadline.decide(d, now, latency)) {
+            SwingDeadline.Action.EXPIRED -> {
+                cancel()
+                // Distinguish a late trajectory prediction from loss of a frame.
+                if (lastStatus != "타격 가능 시간 경과 · 이번 공 건너뜀") {
+                    event("late_skip", "capture_to_decision_ms=${now-t}; eta_ms=${d.etaMs.toInt()}; response_ms=$latency",
+                        due, d.crossingMs, now-due)
+                }
+                report("타격 가능 시간 경과 · 이번 공 건너뜀")
+                return
+            }
+            SwingDeadline.Action.NO_STRIKE -> { cancel(); return }
+            SwingDeadline.Action.FIRE -> {
+                main.removeCallbacks(fire)
+                scheduledAt = -1
+                decision = d
+                dispatch()
+                return
+            }
+            SwingDeadline.Action.WAIT -> {
+                decision = d
+                if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
+                    main.removeCallbacks(fire)
+                    scheduledAt = due
+                    main.postDelayed(fire, (due-now).coerceAtLeast(0))
+                }
+                report("예상 스트라이크 · 타격 예약")
+            }
+        }
     }
+
     private fun dispatch() {
         scheduledAt = -1
         val d = decision ?: return
         val now = SystemClock.elapsedRealtime()
-        if (!enabled || !model.fresh(now) || now-d.dueMs > 18) {
-            cancel(); report("관측 만료 · 타격 생략"); return
+        if (!enabled || closed || d.pitchId == lastAttemptPitch ||
+            (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
+            cancel(); return
         }
-        if (d.dueMs-now > 2) {
-            scheduledAt = d.dueMs
-            main.postDelayed(fire, d.dueMs-now)
-            return
+        val due = SwingDeadline.due(d, latency)
+        when (SwingDeadline.decide(d, now, latency)) {
+            SwingDeadline.Action.WAIT -> {
+                scheduledAt = due
+                main.postDelayed(fire, (due-now).coerceAtLeast(0))
+                return
+            }
+            SwingDeadline.Action.EXPIRED -> {
+                cancel()
+                event("expired_before_dispatch", "observation_age_ms=${now-d.observedAtMs}", due, d.crossingMs, now-due)
+                report("관측 만료 · 타격 생략")
+                return
+            }
+            SwingDeadline.Action.NO_STRIKE -> { cancel(); return }
+            SwingDeadline.Action.FIRE -> Unit
         }
         val pkg = prefs.getString("package", null)
         val service = AutoSwingAccessibilityService.instance
@@ -164,16 +196,20 @@ class SwingCoordinator(
         }
         val x = prefs.getFloat("x", 0f) * width
         val y = prefs.getFloat("y", 0f) * height
-        model.markFired()
+        // Never send more than one attempt for the same pitch, even if the gesture is rejected.
+        lastAttemptPitch = d.pitchId
+        lastAttemptAt = now
         cancel()
         val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
             if (!closed) {
-                event("gesture_$state", "gesture_duration_ms=$duration", d.dueMs, d.crossingMs)
+                event("gesture_$state", "gesture_duration_ms=$duration", due, d.crossingMs)
                 report(if (state == "completed") "터치 전달 완료" else "터치 취소")
             }
         }
         if (accepted) { lastDispatchAt = now; rated = false }
-        event(if (accepted) "dispatch" else "rejected", "현재 관측 기반", d.dueMs, d.crossingMs, now-d.dueMs)
+        event(if (accepted) "dispatch" else "rejected",
+            "observed_age_ms=${now-d.observedAtMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}; response_ms=$latency",
+            due, d.crossingMs, now-due)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }
     fun close(save: (File) -> Unit) {
