@@ -7,48 +7,53 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 
 class AutoSwingAccessibilityService : AccessibilityService() {
-
     companion object {
-        var instance: AutoSwingAccessibilityService? = null
+        @Volatile var instance: AutoSwingAccessibilityService? = null
+            private set
     }
-
-    private var lastSwingTimestamp = 0L
+    @Volatile var foregroundPackage: String? = null
+        private set
+    private var inFlight = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        foregroundPackage = null
         instance = this
     }
-
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 별도 이벤트 처리 불필요 (제스처 디스패치 전용)
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        // Overlay views belong to this app. An actual activity change still disarms targeting.
+        if (pkg == packageName && event.className?.toString()?.contains("MainActivity") != true) return
+        foregroundPackage = pkg
     }
-
-    override fun onInterrupt() {
-        instance = null
-    }
-
+    override fun onInterrupt() { foregroundPackage = null }
     override fun onDestroy() {
+        if (instance === this) instance = null
+        foregroundPackage = null
         super.onDestroy()
-        instance = null
     }
-
-    /**
-     * 지정된 화면 좌표(x, y)에 짧은 탭(스윙) 제스처 실행
-     * 중복 스윙 방지를 위해 1200ms 쿨다운 적용
-     */
-    fun performSwingTap(x: Float, y: Float) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastSwingTimestamp < 1200L) return
-        lastSwingTimestamp = now
-
-        val path = Path().apply {
-            moveTo(x, y)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 25L)
+    /** Called on the main thread. Completion reports gesture delivery, not game hit confirmation. */
+    fun performSwingTap(x: Float, y: Float, expectedPackage: String, done: (String, Long) -> Unit): Boolean {
+        if (inFlight || foregroundPackage != expectedPackage) return false
+        val started = SystemClock.elapsedRealtime()
+        val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(stroke)
-            .build()
-
-        dispatchGesture(gesture, null, null)
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 25L)).build()
+        inFlight = true
+        val accepted = try {
+            dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    inFlight = false
+                    done("completed", SystemClock.elapsedRealtime() - started)
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    inFlight = false
+                    done("cancelled", SystemClock.elapsedRealtime() - started)
+                }
+            }, null)
+        } catch (_: Exception) { false }
+        if (!accepted) inFlight = false
+        return accepted
     }
 }
