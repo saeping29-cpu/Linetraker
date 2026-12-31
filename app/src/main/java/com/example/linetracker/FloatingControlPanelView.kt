@@ -263,7 +263,8 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps\n$line$recording" }
     }
 
-    fun updateTelemetry(result: BallDetectionResult?, zone: android.graphics.RectF?, targetY: Float) {
+    fun updateTelemetry(result: BallDetectionResult?, zone: android.graphics.RectF?, targetY: Float,
+                        guess: GameGuessHitDetector.Reading?) {
         post {
             val zoneStatus = when {
                 zone == null -> "게임 존 찾는 중 · 자동 타격 대기"
@@ -271,11 +272,17 @@ class FloatingControlPanelView(
                 else -> "게임 존 자동 설정 완료"
             }
             if (zoneText.text.toString() != zoneStatus) zoneText.text = zoneStatus
+            val guessText = when (guess?.call) {
+                PitchForecastModel.Call.STRIKE -> "게스히팅 · 스트라이크"
+                PitchForecastModel.Call.BALL -> "게스히팅 · 볼"
+                else -> null
+            }
             if (result == null) {
-                infoText.text = "공: 탐색 중...\n궤적: -"
+                infoText.text = "공: 탐색 중...\n" + (guessText ?: "궤적: -")
             } else {
                 val forecast = result.forecast
                 val verdict = when {
+                    guessText != null -> guessText
                     result.isPredicted -> "위치 예측 중"
                     forecast?.crossed == true && forecast.call == PitchForecastModel.Call.STRIKE -> "스트라이크 통과"
                     forecast?.call == PitchForecastModel.Call.STRIKE -> "예상 스트라이크"
