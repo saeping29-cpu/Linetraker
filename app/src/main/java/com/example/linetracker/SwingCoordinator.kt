@@ -27,6 +27,10 @@ class SwingCoordinator(
     private var targetY = 0.60f
     private var latency = 70L
     private var decision: PitchForecastModel.Forecast? = null
+    private var latestGuess: GameGuessHitDetector.Reading? = null
+    private var guessFirstMs = -1L
+    private var loggedGuessFirst = -1L
+    private var loggedGuessCall: PitchForecastModel.Call? = null
     private var scheduledAt = -1L
     private var lastAttemptPitch = -1L
     private var lastAttemptAt = -1L
@@ -111,10 +115,22 @@ class SwingCoordinator(
         main.removeCallbacks(fire)
         scheduledAt = -1
         decision = null
+        guessFirstMs = -1
     }
-    fun onFrame(t: Long, hit: BallDetectionResult?, blocked: Boolean) {
+    fun onFrame(t: Long, hit: BallDetectionResult?, blocked: Boolean, guess: GameGuessHitDetector.Reading?) {
         if (!enabled || t < enabledAt || closed) return
         val now = SystemClock.elapsedRealtime()
+        latestGuess = guess?.takeIf { it.valid(now) }
+        val observedGuess = latestGuess
+        if (observedGuess != null && (observedGuess.firstMs != loggedGuessFirst ||
+                observedGuess.call != loggedGuessCall)) {
+            loggedGuessFirst = observedGuess.firstMs
+            loggedGuessCall = observedGuess.call
+            event(if (observedGuess.call == PitchForecastModel.Call.STRIKE) "guess_hit_strike" else "guess_hit_ball",
+                "mark_first_elapsed_ms=${observedGuess.firstMs}")
+        }
+        if (guessFirstMs >= 0 && (latestGuess?.firstMs != guessFirstMs ||
+                latestGuess?.call != PitchForecastModel.Call.STRIKE)) cancel()
         if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
             cancel()
             diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
@@ -128,6 +144,12 @@ class SwingCoordinator(
         if (blocked) {
             cancel()
             diagnostic("scene_blocked", "camera_or_scene_changed")
+            return
+        }
+        val guessApplies = hit?.forecast?.let { latestGuess?.matches(it) } ?: true
+        if (latestGuess?.call == PitchForecastModel.Call.BALL && guessApplies) {
+            cancel()
+            report("게스히팅 · 볼 · 타격 안 함")
             return
         }
         if (hit == null) {
@@ -146,7 +168,9 @@ class SwingCoordinator(
             return
         }
         if (hit.isPredicted) { cancel(); return }
-        val d = hit.forecast
+        val raw = hit.forecast
+        val confirmedGuess = latestGuess?.takeIf { it.matches(raw) }
+        val d = if (confirmedGuess != null && raw != null) raw.withCall(confirmedGuess.call) else raw
         // Predictions are computed on the vision thread from every measured frame.
         if (d == null || d.firstMs < enabledAt || kotlin.math.abs(hit.predictedImpactY / height - targetY) > .002f) {
             cancel()
@@ -193,11 +217,13 @@ class SwingCoordinator(
                 main.removeCallbacks(fire)
                 scheduledAt = -1
                 decision = d
+                guessFirstMs = confirmedGuess?.firstMs ?: -1
                 dispatch()
                 return
             }
             SwingDeadline.Action.WAIT -> {
                 decision = d
+                guessFirstMs = confirmedGuess?.firstMs ?: -1
                 if (lastScheduledPitch != d.pitchId) {
                     lastScheduledPitch = d.pitchId
                     event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; response_ms=$latency", due, d.crossingMs)
@@ -216,6 +242,11 @@ class SwingCoordinator(
         scheduledAt = -1
         val d = decision ?: return
         val now = SystemClock.elapsedRealtime()
+        if (guessFirstMs >= 0 && (latestGuess?.firstMs != guessFirstMs ||
+                latestGuess?.call != PitchForecastModel.Call.STRIKE ||
+                latestGuess?.valid(now) != true || latestGuess?.matches(d) != true)) {
+            cancel(); report("게스히팅 표시 만료 · 타격 대기"); return
+        }
         if (!enabled || closed || d.pitchId == lastAttemptPitch ||
             (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
             cancel(); return
