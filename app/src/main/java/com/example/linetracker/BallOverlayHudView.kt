@@ -70,7 +70,9 @@ class BallOverlayHudView(context: Context) : View(context) {
             if (ball.isPredicted || !ball.x.isFinite() || !ball.y.isFinite() ||
                 !ball.radius.isFinite() || ball.radius <= 0f) return@let
             // Draw the ring outside the observed ball. Keep its image visible.
-            ballRingPaint.color = DetectionDisplay.color(ball.isStrikePredicted)
+            ballRingPaint.color = if (ball.observations.isNotEmpty())
+                DetectionDisplay.forecastColor(ball.forecast?.call)
+            else DetectionDisplay.color(ball.isStrikePredicted)
             canvas.drawCircle(ball.x, ball.y, ball.radius + ballRingPaint.strokeWidth / 2f + 1f, ballRingPaint)
         }
     }
