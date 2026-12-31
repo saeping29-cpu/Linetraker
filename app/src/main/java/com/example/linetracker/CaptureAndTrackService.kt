@@ -112,6 +112,8 @@ class CaptureAndTrackService : Service() {
             if (::controlPanelView.isInitialized) controlPanelView.updateTimingStatus(message)
         }
         swing.configure(targetY, responseMs)
+        trackerEngine.swingTriggerYRatio = targetY
+        trackerEngine.latencyOffsetMs = responseMs
         setupOverlayHud()
         setupFloatingControlPanel()
     }
@@ -135,6 +137,7 @@ class CaptureAndTrackService : Service() {
     private fun setupOverlayHud() {
         hudView = BallOverlayHudView(this)
         hudView.roiRatio = android.graphics.RectF(trackerEngine.roiRatio)
+        hudView.swingTriggerYRatio = targetY
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -251,6 +254,7 @@ class CaptureAndTrackService : Service() {
             try {
                 if (closing || !isTrackingActive) return@setOnImageAvailableListener
 
+                val now = SystemClock.elapsedRealtime()
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 require(buffer.isDirect && FrameInputLayout.fits(screenWidth, screenHeight,
@@ -260,9 +264,13 @@ class CaptureAndTrackService : Service() {
                 val rgbaMat = Mat(screenHeight, screenWidth, CvType.CV_8UC4,
                     buffer.slice(), plane.rowStride.toLong())
 
-                val now = SystemClock.elapsedRealtime()
                 val result = try {
                     val detection = trackerEngine.processFrame(rgbaMat, now)
+                    // Timing uses each processed frame before video encoding or overlay work.
+                    if (!closing && isTrackingActive && isAutoSwingEnabled) {
+                        latestSwingFrame.set(now to detection)
+                        if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
+                    }
                     recordFrame(rgbaMat, detection)
                     detection
                 } finally { rgbaMat.release() }
@@ -281,10 +289,6 @@ class CaptureAndTrackService : Service() {
                     controlPanelView.updateTelemetry(result)
                 }
 
-                if (isAutoSwingEnabled) {
-                    latestSwingFrame.set(now to result)
-                    if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
-                }
             } catch (e: Exception) {
                 if (!closing) handleFrameError("capture_frame", e)
             } finally {
