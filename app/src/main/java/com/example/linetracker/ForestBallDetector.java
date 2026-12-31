@@ -43,6 +43,7 @@ public final class ForestBallDetector {
     private final byte[] hsvValues=new byte[3*N];
     private final boolean[] chosen=new boolean[N];
     private boolean hasScenePrevious;
+    private boolean trajectoryBlocked;
     private int count,lastWidth,lastHeight;
     private static final class Peak {
         final int at;final float score;
@@ -75,6 +76,7 @@ public final class ForestBallDetector {
         }
     }
     public int candidateCount(){return count;}
+    public boolean isTrajectoryBlocked(){return trajectoryBlocked;}
     private float[] past(int offset,long now,float[] destination) {
         Mat m=history.recent(offset);
         long t=history.timestamp(offset);
@@ -131,7 +133,7 @@ public final class ForestBallDetector {
         return true;
     }
     public Detection detect(Mat rgba,int screenW,int screenH,long now) {
-        count=0;
+        count=0;trajectoryBlocked=true;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH)return null;
         if(lastWidth!=screenW || lastHeight!=screenH){reset();lastWidth=screenW;lastHeight=screenH;}
         history.prune(now);
@@ -145,6 +147,7 @@ public final class ForestBallDetector {
         fl.get(0,0,pixels);
         Imgproc.cvtColor(image,hsv,Imgproc.COLOR_BGR2HSV);hsv.get(0,0,hsvValues);
         boolean sceneCut=cut(),block=banner() || !pitchCamera();
+        trajectoryBlocked=block || sceneCut;
         if(block || sceneCut){selector.select(Collections.emptyList(),now,block,sceneCut);history.append(image,now);return null;}
         float[] previous=past(0,now,p1),previous2=past(1,now,p2);
         Imgproc.GaussianBlur(fl,base,AUTO,.6);
@@ -178,6 +181,6 @@ public final class ForestBallDetector {
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
         return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,radius,hit);
     }
-    public void reset(){history.clear();selector.reset();hasScenePrevious=false;count=0;lastWidth=lastHeight=0;}
+    public void reset(){history.clear();selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
