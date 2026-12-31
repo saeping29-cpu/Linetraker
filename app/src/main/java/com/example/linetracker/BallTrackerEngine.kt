@@ -39,6 +39,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         private set
     var candidateCount = 0
         private set
+    val lastBlurNs: Long get() = forest?.lastBlurNs() ?: 0L
+    val lastModelNs: Long get() = forest?.lastModelNs() ?: 0L
 
     private data class Sample(val t: Long, val x: Float, val y: Float, val r: Float, val quality: Double)
     private class Track(val points: MutableList<Sample>) {
@@ -326,3 +328,4 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
     fun close() { reset(); forest?.close(); kernel.release() }
 }
+

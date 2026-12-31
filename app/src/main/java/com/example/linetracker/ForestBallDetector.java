@@ -21,7 +21,8 @@ import org.opencv.imgproc.Imgproc;
 /** Learned frame-by-frame detector over the fixed 152 x 275 ROI. */
 public final class ForestBallDetector {
     private static final int W=BallFrameFeatures.W,H=BallFrameFeatures.H,N=W*H;
-    private static final Size ROI_SIZE=new Size(W,H), AUTO=new Size(0,0), SCENE_SIZE=new Size(38,69);
+    private static final Size ROI_SIZE=new Size(W,H), AUTO=new Size(0,0), SCENE_SIZE=new Size(38,69),
+        HALF_SIZE=new Size(76,138);
     private static final double[] SIGMAS={1.3,2.5,5,9};
     private final BallForest model;
     private final byte[] cameraTemplates=new byte[24*8*12*3],cameraSample=new byte[8*12*3];
@@ -32,19 +33,24 @@ public final class ForestBallDetector {
     private final BallRingRadius ringRadius=new BallRingRadius();
     private final Mat scaled=new Mat(),image=new Mat(),gray=new Mat(),fl=new Mat(),base=new Mat(),blur=new Mat(),
         diff=new Mat(),dog=new Mat(),motion=new Mat(),motionRank=new Mat(),dilated=new Mat(),
-        kernel=Mat.ones(3,3,CvType.CV_8U),hsv=new Mat(),oldGray=new Mat(),oldFloat=new Mat(),
-        sceneSmall=new Mat(),scenePrevious=new Mat(),sceneDelta=new Mat(),
+        kernel=Mat.ones(3,3,CvType.CV_8U),hsv=new Mat(),
+        smallBase=new Mat(),smallBlur=new Mat(),sceneSmall=new Mat(),scenePrevious=new Mat(),sceneDelta=new Mat(),
         redLow=new Mat(),redHigh=new Mat(),redMask=new Mat();
     private final Mat[] work={scaled,image,gray,fl,base,blur,diff,dog,motion,motionRank,dilated,kernel,hsv,
-        oldGray,oldFloat,sceneSmall,scenePrevious,sceneDelta,redLow,redHigh,redMask,cameraSmall};
-    private final float[] pixels=new float[N],p1=new float[N],p2=new float[N],dogValues=new float[N],
+        smallBase,smallBlur,sceneSmall,scenePrevious,sceneDelta,redLow,redHigh,redMask,cameraSmall};
+    private final float[] pixels=new float[N],dogValues=new float[N],
         motionValues=new float[N],rankValues=new float[N],dilatedValues=new float[N],
         feature=new float[BallFrameFeatures.N];
+    private float[] p1=new float[N],p2=new float[N];
+    private long t1=-1,t2=-1;
     private final byte[] hsvValues=new byte[3*N];
     private final boolean[] chosen=new boolean[N];
     private boolean hasScenePrevious;
     private boolean trajectoryBlocked;
     private int count,lastWidth,lastHeight;
+    private long blurNs,modelNs;
+    public long lastBlurNs(){return blurNs;}
+    public long lastModelNs(){return modelNs;}
     private static final class Peak {
         final int at;final float score;
         Peak(int at,float score){this.at=at;this.score=score;}
@@ -77,14 +83,17 @@ public final class ForestBallDetector {
     }
     public int candidateCount(){return count;}
     public boolean isTrajectoryBlocked(){return trajectoryBlocked;}
-    private float[] past(int offset,long now,float[] destination) {
-        Mat m=history.recent(offset);
-        long t=history.timestamp(offset);
-        if(m==null || now<=t || now-t>500 || m.empty()) return null;
-        Imgproc.cvtColor(m,oldGray,Imgproc.COLOR_BGR2GRAY);
-        oldGray.convertTo(oldFloat,CvType.CV_32F);
-        oldFloat.get(0,0,destination);
-        return destination;
+    private float[] past(int offset,long now) {
+        long t=offset==0?t1:t2;
+        return t<0 || now<=t || now-t>500?null:(offset==0?p1:p2);
+    }
+    private void remember(long now) {
+        // Keep the requested one-second cropped image history. Cache the two
+        // grayscale frames already computed for the next feature extraction.
+        history.append(image,now);
+        float[] swap=p2;p2=p1;p1=swap;
+        t2=t1;t1=now;
+        System.arraycopy(pixels,0,p1,0,N);
     }
     /** Global peaks and the strongest three in every tile. Spatial quota avoids scoreboard crowding. */
     private void peaks(Mat map,float[] values,float threshold,int globalBudget) {
@@ -133,7 +142,7 @@ public final class ForestBallDetector {
         return true;
     }
     public Detection detect(Mat rgba,int screenW,int screenH,long now) {
-        count=0;trajectoryBlocked=true;
+        count=0;blurNs=modelNs=0;trajectoryBlocked=true;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH)return null;
         if(lastWidth!=screenW || lastHeight!=screenH){reset();lastWidth=screenW;lastHeight=screenH;}
         history.prune(now);
@@ -148,14 +157,23 @@ public final class ForestBallDetector {
         Imgproc.cvtColor(image,hsv,Imgproc.COLOR_BGR2HSV);hsv.get(0,0,hsvValues);
         boolean sceneCut=cut(),block=banner() || !pitchCamera();
         trajectoryBlocked=block || sceneCut;
-        if(block || sceneCut){selector.select(Collections.emptyList(),now,block,sceneCut);history.append(image,now);return null;}
-        float[] previous=past(0,now,p1),previous2=past(1,now,p2);
+        if(block || sceneCut){selector.select(Collections.emptyList(),now,block,sceneCut);remember(now);return null;}
+        float[] previous=past(0,now),previous2=past(1,now);
+        long blurStart=System.nanoTime();
         Imgproc.GaussianBlur(fl,base,AUTO,.6);
+        // Wide blurs need a large kernel. Compute those two scales on a
+        // half-resolution image and interpolate back to the detector grid.
+        Imgproc.resize(base,smallBase,HALF_SIZE,0,0,Imgproc.INTER_AREA);
         boolean first=true;
         for(double sigma:SIGMAS) {
-            Imgproc.GaussianBlur(base,blur,AUTO,sigma);Core.subtract(base,blur,diff);
+            if(sigma>=5) {
+                Imgproc.GaussianBlur(smallBase,smallBlur,AUTO,sigma*.5);
+                Imgproc.resize(smallBlur,blur,ROI_SIZE,0,0,Imgproc.INTER_LINEAR);
+            } else Imgproc.GaussianBlur(base,blur,AUTO,sigma);
+            Core.subtract(base,blur,diff);
             if(first){diff.copyTo(dog);first=false;}else Core.max(dog,diff,dog);
         }
+        blurNs=System.nanoTime()-blurStart;
         Arrays.fill(chosen,false);
         peaks(dog,dogValues,1.5f,130);
         if(previous!=null) {
@@ -166,6 +184,7 @@ public final class ForestBallDetector {
             motionRank.create(H,W,CvType.CV_32F);motionRank.put(0,0,rankValues);
             peaks(motionRank,rankValues,2f,80);
         } else Arrays.fill(motionValues,0);
+        long modelStart=System.nanoTime();
         List<BallTrackletSelector.Observation> candidates=new ArrayList<>();
         // x-major order matches the reproducible Python training/evaluation.
         for(int x=0;x<W;x++) for(int y=0;y<H;y++) {
@@ -174,13 +193,15 @@ public final class ForestBallDetector {
             double score=model.predict(feature);count++;
             if(score>=.20)candidates.add(new BallTrackletSelector.Observation(now,x,y,score));
         }
+        modelNs=System.nanoTime()-modelStart;
         BallTrackletSelector.Observation hit=selector.select(candidates,now,false,sceneCut);
-        history.append(image,now);
+        remember(now);
         if(hit==null)return null;
         float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
         return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,radius,hit);
     }
-    public void reset(){history.clear();selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
+    public void reset(){history.clear();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
+

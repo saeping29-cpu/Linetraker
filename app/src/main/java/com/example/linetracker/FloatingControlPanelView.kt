@@ -247,8 +247,13 @@ class FloatingControlPanelView(
         post { recordButton.text = if (recording) "녹화 정지" else "녹화 시작" }
     }
 
-    fun updateFps(fps: Int) {
-        post { fpsText.text = "처리 속도: ${fps} fps" }
+    fun updateFps(fps: Int, analysisMs: Double, blurMs: Double, modelMs: Double, recordingMs: Double) {
+        val details = java.util.Locale.US
+        val line = String.format(details, "분석 %.1fms · 흐림 %.1fms · 후보 %.1fms",
+            analysisMs, blurMs, modelMs)
+        val recording = if (recordingMs >= 0.1)
+            String.format(details, "\n녹화 처리 %.1fms", recordingMs) else ""
+        post { fpsText.text = "처리 속도: ${fps} fps\n$line$recording" }
     }
 
     fun updateTelemetry(result: BallDetectionResult?) {
@@ -274,3 +279,4 @@ class FloatingControlPanelView(
         }
     }
 }
+

@@ -51,6 +51,10 @@ class CaptureAndTrackService : Service() {
     private var nextFrameNs = 0L
     private var fpsStart = 0L
     private var frameCount = 0
+    private var analysisNs = 0L
+    private var blurNs = 0L
+    private var modelNs = 0L
+    private var recordingNs = 0L
     private var lastUi = 0L
     private val pendingHud = AtomicBoolean(false)
     private val latestHud = AtomicReference<Pair<BallDetectionResult?, Boolean>?>(null)
@@ -265,21 +269,36 @@ class CaptureAndTrackService : Service() {
                     buffer.slice(), plane.rowStride.toLong())
 
                 val result = try {
+                    val analysisStart = SystemClock.elapsedRealtimeNanos()
                     val detection = trackerEngine.processFrame(rgbaMat, now)
+                    analysisNs += SystemClock.elapsedRealtimeNanos() - analysisStart
+                    blurNs += trackerEngine.lastBlurNs
+                    modelNs += trackerEngine.lastModelNs
                     // Timing uses each processed frame before video encoding or overlay work.
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
                         latestSwingFrame.set(now to detection)
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
                     }
-                    recordFrame(rgbaMat, detection)
+                    if (recorder != null) {
+                        val recordStart = SystemClock.elapsedRealtimeNanos()
+                        recordFrame(rgbaMat, detection)
+                        recordingNs += SystemClock.elapsedRealtimeNanos() - recordStart
+                    }
                     detection
                 } finally { rgbaMat.release() }
                 if (closing || !isTrackingActive) return@setOnImageAvailableListener
                 frameCount++
                 if (fpsStart == 0L) fpsStart = now
                 if (now - fpsStart >= 1000) {
-                    controlPanelView.updateFps((frameCount * 1000L / (now - fpsStart)).toInt())
+                    val fps = (frameCount * 1000L / (now - fpsStart)).toInt()
+                    val samples = frameCount.coerceAtLeast(1) * 1_000_000.0
+                    controlPanelView.updateFps(fps, analysisNs / samples, blurNs / samples,
+                        modelNs / samples, recordingNs / samples)
                     frameCount = 0
+                    analysisNs = 0L
+                    blurNs = 0L
+                    modelNs = 0L
+                    recordingNs = 0L
                     fpsStart = now
                 }
                 latestHud.set(result to trackerEngine.sceneChanging)
@@ -505,3 +524,4 @@ class CaptureAndTrackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+

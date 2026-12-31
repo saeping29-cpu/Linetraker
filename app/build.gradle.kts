@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "6.2"
+        versionCode = 7
+        versionName = "6.3-speed"
     }
 
     buildTypes {
@@ -43,3 +43,4 @@ dependencies {
     // OpenCV Android SDK (Maven Central 공식 배포본)
     implementation("org.opencv:opencv:4.10.0")
 }
+
