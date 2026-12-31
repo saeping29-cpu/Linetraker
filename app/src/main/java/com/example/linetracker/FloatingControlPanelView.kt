@@ -17,6 +17,7 @@ class FloatingControlPanelView(
     private val onLatencyChanged: (Long) -> Unit,
     private val onAutoSwingToggled: (Boolean) -> Unit,
     private val onChooseSwingTarget: () -> Unit,
+    private val onTimingFeedback: (Int) -> Unit,
     private val initialTargetY: Float,
     private val initialLatency: Long,
     private val onRecordToggle: () -> Unit,
@@ -32,6 +33,7 @@ class FloatingControlPanelView(
     private val fpsText: TextView
     private val timingText: TextView
     private lateinit var autoSwingSwitch: Switch
+    private lateinit var delaySeek: SeekBar
 
     init {
         orientation = VERTICAL
@@ -135,13 +137,13 @@ class FloatingControlPanelView(
             textSize = 12f
             setPadding(0, 10, 0, 0)
         }
-        val delaySeek = SeekBar(context).apply {
+        delaySeek = SeekBar(context).apply {
             max = 150
             progress = initialLatency.toInt().coerceIn(0, 150)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     delayLabel.text = "타격 반응 지연: ${p}ms"
-                    onLatencyChanged(p.toLong())
+                    if (fromUser) onLatencyChanged(p.toLong())
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -174,6 +176,15 @@ class FloatingControlPanelView(
             textSize = 11f
         }
         addView(timingText)
+        val feedbackRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        for ((label, value) in listOf("빠름" to -1, "맞음" to 0, "늦음" to 1)) {
+            feedbackRow.addView(Button(context).apply {
+                text = label
+                textSize = 11f
+                setOnClickListener { onTimingFeedback(value) }
+            })
+        }
+        addView(feedbackRow)
 
         // 실시간 좌표/판정 로그
         infoText = TextView(context).apply {
@@ -230,6 +241,7 @@ class FloatingControlPanelView(
             autoSwingSwitch.isChecked = checked
     }
     fun updateTimingStatus(message: String) { timingText.text = message }
+    fun updateLatency(ms: Long) { if (::delaySeek.isInitialized) delaySeek.progress = ms.toInt().coerceIn(0, 150) }
 
     fun updateRecording(recording: Boolean) {
         post { recordButton.text = if (recording) "녹화 정지" else "녹화 시작" }
