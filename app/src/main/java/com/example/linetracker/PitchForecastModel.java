@@ -33,9 +33,102 @@ public final class PitchForecastModel {
             this.call=call;this.crossed=crossed;
         }
     }
-    public void reset(){points.clear();lastSeen=-1;observedCrossing=null;}
+    private final MotionFilter motionFilter=new MotionFilter();
+
+    /** One constant-acceleration Kalman filter per screen axis, in 100 ms time units. */
+    private static final class AxisFilter {
+        final double[] state=new double[3];
+        final double[][] covariance=new double[3][3];
+        void initialize(double position) {
+            state[0]=position;state[1]=0;state[2]=0;
+            for(int i=0;i<3;i++)Arrays.fill(covariance[i],0);
+            covariance[0][0]=9;covariance[1][1]=2500;covariance[2][2]=10000;
+        }
+        void predict(double dt,double jerk) {
+            double d2=dt*dt,d3=d2*dt,d4=d3*dt,d5=d4*dt;
+            double[][] f={{1,dt,d2*.5},{0,1,dt},{0,0,1}};
+            double[][] q={{d5/20,d4/8,d3/6},{d4/8,d3/3,d2/2},{d3/6,d2/2,dt}};
+            double[] next=new double[3];double[][] p=new double[3][3];
+            for(int i=0;i<3;i++){
+                for(int j=0;j<3;j++)next[i]+=f[i][j]*state[j];
+                for(int j=0;j<3;j++){
+                    p[i][j]=jerk*q[i][j];
+                    for(int k=0;k<3;k++)for(int l=0;l<3;l++)
+                        p[i][j]+=f[i][k]*covariance[k][l]*f[j][l];
+                }
+            }
+            System.arraycopy(next,0,state,0,3);
+            for(int i=0;i<3;i++)System.arraycopy(p[i],0,covariance[i],0,3);
+        }
+        double innovation(double measurement,double noise) {
+            return sq(measurement-state[0])/Math.max(1e-6,covariance[0][0]+noise);
+        }
+        void update(double measurement,double noise) {
+            double variance=covariance[0][0]+noise,error=measurement-state[0];
+            double[] gain=new double[3];
+            for(int i=0;i<3;i++)gain[i]=covariance[i][0]/variance;
+            double[][] p=new double[3][3];
+            // Joseph form keeps covariance symmetric and nonnegative under rounding.
+            for(int i=0;i<3;i++){
+                state[i]+=gain[i]*error;
+                for(int j=0;j<3;j++){
+                    double v=covariance[i][j]-gain[i]*covariance[0][j]
+                        -covariance[i][0]*gain[j]+gain[i]*variance*gain[j];
+                    p[i][j]=v;
+                }
+            }
+            for(int i=0;i<3;i++)System.arraycopy(p[i],0,covariance[i],0,3);
+        }
+        double position(double dt){return state[0]+state[1]*dt+.5*state[2]*dt*dt;}
+        double positionVariance(double dt,double jerk){
+            double[] h={1,dt,.5*dt*dt};double v=0;
+            for(int i=0;i<3;i++)for(int j=0;j<3;j++)v+=h[i]*covariance[i][j]*h[j];
+            return Math.max(0,v+jerk*dt*dt*dt*dt*dt/20);
+        }
+    }
+    private static final class MotionFilter {
+        final AxisFilter x=new AxisFilter(),y=new AxisFilter();
+        long last=-1,first=-1;
+        int accepted,rejected;
+        void reset(){last=first=-1;accepted=rejected=0;}
+        void initialize(long t,double px,double py){
+            x.initialize(px);y.initialize(py);last=first=t;accepted=1;rejected=0;
+        }
+        void observe(long t,double px,double py,double score){
+            if(last<0 || t<=last || t-last>MAX_GAP){initialize(t,px,py);return;}
+            double dt=(t-last)/100.0;
+            x.predict(dt,80);y.predict(dt,180);last=t;
+            double noise=sq(1.8+4*(1-clamp(score,0,1)));
+            double distance=x.innovation(px,noise)+y.innovation(py,noise);
+            if(accepted>=3 && distance>20.25){
+                if(++rejected>=3)initialize(t,px,py);
+                return;
+            }
+            x.update(px,noise);y.update(py,noise);
+            accepted++;rejected=0;
+        }
+        /** Returns a crossing estimate only after the filter has enough accepted observations. */
+        Lateral crossing(double target,double etaMs) {
+            if(accepted<4 || rejected!=0 || last-first<35)return null;
+            double distance=target-y.state[0],v=y.state[1],a=y.state[2];
+            double discriminant=v*v+2*a*distance;
+            if(distance<=0 || v<8 || discriminant<=0)return null;
+            double dt=2*distance/(v+Math.sqrt(discriminant));
+            if(!Double.isFinite(dt)||dt<=0||dt>2.6 || Math.abs(dt*100-etaMs)>Math.max(18,etaMs*.30))
+                return null;
+            double speed=v+a*dt;
+            if(speed<8)return null;
+            double dx=x.state[1]+x.state[2]*dt;
+            double variance=x.positionVariance(dt,80)+sq(dx/speed)*y.positionVariance(dt,180);
+            double uncertainty=Math.sqrt(variance+3);
+            double cx=x.position(dt);
+            if(!Double.isFinite(cx)||!Double.isFinite(uncertainty))return null;
+            return new Lateral(cx,uncertainty);
+        }
+    }
+    public void reset(){points.clear();lastSeen=-1;observedCrossing=null;motionFilter.reset();}
     public void missing(long now){
-        if(lastSeen>=0 && now-lastSeen>MAX_GAP){points.clear();observedCrossing=null;}
+        if(lastSeen>=0 && now-lastSeen>MAX_GAP){points.clear();observedCrossing=null;motionFilter.reset();}
     }
     private static double sq(double x){return x*x;}
     private static double clamp(double x,double lo,double hi){return Math.max(lo,Math.min(hi,x));}
@@ -179,16 +272,17 @@ public final class PitchForecastModel {
             || !Double.isFinite(left)||!Double.isFinite(right)||left>=right
             || targetY<=0||targetY>275) {missing(t);return null;}
         if(lastSeen>=0 && t<=lastSeen)return null;
-        if(lastSeen<0 || t-lastSeen>NEW_PITCH_GAP){pitchId++;points.clear();observedCrossing=null;}
-        else if(t-lastSeen>MAX_GAP){points.clear();observedCrossing=null;}
+        if(lastSeen<0 || t-lastSeen>NEW_PITCH_GAP){pitchId++;points.clear();observedCrossing=null;motionFilter.reset();}
+        else if(t-lastSeen>MAX_GAP){points.clear();observedCrossing=null;motionFilter.reset();}
         Point prev=points.peekLast();
         if(prev!=null){
             double dt=t-prev.t,dx=x-prev.x,dy=y-prev.y;
             if(dy< -5 || Math.hypot(dx,dy)>3.6*dt+10 || Math.abs(dx)>1.9*dt+8){
-                points.clear();observedCrossing=null;prev=null;
+                points.clear();observedCrossing=null;motionFilter.reset();prev=null;
             }
         }
         lastSeen=t;
+        motionFilter.observe(t,x,y,score);
         points.addLast(new Point(t,x,y,score));
         while(points.size()>MAX_POINTS || t-points.peekFirst().t>WINDOW)points.removeFirst();
         if(observedCrossing!=null && Math.abs(observedCrossing.targetY-targetY)>.001)observedCrossing=null;
@@ -242,6 +336,21 @@ public final class PitchForecastModel {
         if(!Double.isFinite(eta)||eta<=0||eta>260)return null;
         Lateral lateral=lateral(a,targetY,travel,t);
         if(lateral==null)return null;
+        Lateral kalman=motionFilter.crossing(targetY,eta);
+        if(kalman!=null){
+            double delta=kalman.x-lateral.x;
+            if(Math.abs(delta)<=Math.max(12,lateral.uncertainty*2.5)){
+                double weight=clamp(sq(lateral.uncertainty)/
+                    (sq(lateral.uncertainty)+sq(kalman.uncertainty)),.10,.55);
+                double blended=lateral.x+weight*delta;
+                // The two estimates share observations, so retain a conservative error margin.
+                double uncertainty=Math.max(3,lateral.uncertainty*(1-weight)
+                    +weight*kalman.uncertainty+Math.abs(delta)*weight*(1-weight));
+                lateral=new Lateral(blended,clamp(uncertainty,3,60));
+            } else {
+                lateral=new Lateral(lateral.x,clamp(lateral.uncertainty+Math.abs(delta)*.35,3,60));
+            }
+        }
         return new Forecast(pitchId,first.t,t,t+Math.round(eta),targetY,lateral.x,lateral.uncertainty,eta,err,
             v/100,q/5000,a.size(),classify(lateral.x,lateral.uncertainty,left,right),false);
     }
