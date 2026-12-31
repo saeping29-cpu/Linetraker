@@ -30,6 +30,11 @@ jobs:
           mkdir -p /tmp/swing-tests
           javac -d /tmp/swing-tests app/src/main/java/com/example/linetracker/SwingTimingModel.java tools/SwingTimingModelTest.java
           java -cp /tmp/swing-tests com.example.linetracker.SwingTimingModelTest
+      - name: Test ball track association
+        run: |
+          mkdir -p /tmp/track-tests
+          javac -d /tmp/track-tests app/src/main/java/com/example/linetracker/BallTrackletSelector.java tools/BallTrackletSelectorTest.java
+          java -cp /tmp/track-tests com.example.linetracker.BallTrackletSelectorTest
       - run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
