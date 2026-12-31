@@ -9,6 +9,11 @@ public final class BallStreak {
     public static final class Shape {
         public final double length,width,axisX,axisY;
         Shape(double l,double w,double x,double y){length=l;width=w;axisX=x;axisY=y;}
+        public boolean usableDiameter() {
+            // Minor axis is less affected by motion smear than the long axis.
+            return Double.isFinite(width)&&Double.isFinite(length)&&width>=2.5&&width<=20&&
+                length>=width&&length<=width*4;
+        }
         public boolean agrees(double dx,double dy) {
             double d=Math.hypot(dx,dy);
             return d>=2 && length>=width*1.65 && length>=6 &&

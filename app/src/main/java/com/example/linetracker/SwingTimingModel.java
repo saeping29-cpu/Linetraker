@@ -28,6 +28,18 @@ public final class SwingTimingModel {
     public static long adjustedLatency(long current, int feedback) {
         return Math.max(0,Math.min(150,current+Integer.signum(feedback)*5));
     }
+    /** Bounded feedback adjustment. Opposite feedback clears momentum;
+     * repeated same-direction ratings converge faster without unbounded gain. */
+    public static final class ResponseCalibration {
+        private int direction,run;
+        public long rate(long current,int feedback){
+            int sign=Integer.signum(feedback);
+            if(sign==0){reset();return current;}
+            run=sign==direction?Math.min(3,run+1):1; direction=sign;
+            return Math.max(0,Math.min(150,current+sign*(run==1?5:run==2?8:10)));
+        }
+        public void reset(){direction=run=0;}
+    }
     public void reset() { points.clear(); lastSeen=-1; fired=false; }
     public void missing(long now) {
         if(lastSeen>=0 && now-lastSeen>MAX_GAP_MS) points.clear();

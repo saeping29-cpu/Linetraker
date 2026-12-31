@@ -99,7 +99,7 @@ class SwingCoordinator(
         }
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v8.0 strike_only; response_ms=$latency")
+        event("armed", "v9.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -291,11 +291,12 @@ class SwingCoordinator(
         }
         val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
             if (!closed) {
+                if (state != "completed") rated = true
                 event("gesture_$state", "gesture_duration_ms=$duration", due, d.crossingMs)
                 report(if (state == "completed") "터치 전달 완료" else "터치 취소")
             }
         }
-        if (accepted) { lastDispatchAt = now; rated = false }
+        if (accepted) { lastDispatchAt = dispatchStart; rated = false }
         event(if (accepted) "dispatch" else "rejected",
             "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
             due, d.crossingMs, dispatchStart-due)

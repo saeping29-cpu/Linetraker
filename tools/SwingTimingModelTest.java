@@ -8,6 +8,12 @@ public final class SwingTimingModelTest {
         return m.observe(t,x,y,.75,28.5,123.5,194,lag);
     }
     public static void main(String[] args) {
+        SwingTimingModel.ResponseCalibration c=new SwingTimingModel.ResponseCalibration();
+        long l=c.rate(70,1);
+        if(l!=75||c.rate(l,1)!=83||c.rate(83,1)!=93||c.rate(93,-1)!=88)
+            throw new AssertionError("adaptive response");
+        if(c.rate(88,0)!=88||c.rate(88,-1)!=83||c.rate(2,-1)!=0)
+            throw new AssertionError("feedback bounds/reset");
         SwingTimingModel m=new SwingTimingModel();
         check(feed(m,1000,70,140,20)==null,"first observation");
         check(feed(m,1025,72,155,20)==null,"second observation");

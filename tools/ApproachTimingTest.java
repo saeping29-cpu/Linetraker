@@ -17,6 +17,23 @@ public final class ApproachTimingTest {
         check(shape!=null&&shape.agrees(0,10)&&!shape.agrees(10,0),"vertical streak");
         java.util.Arrays.fill(im,235);
         check(new BallStreak().measure(im,152,275,76,120)==null,"uniform white rejected");
+        long[] ts={0,20,40,60,80};
+        double[] ys=new double[5]; BallStreak.Shape[] ss=new BallStreak.Shape[5];
+        for(int j=0;j<5;j++){
+            double d=1/(.20-.00125*ts[j]); ys[j]=20+10*d;
+            ss[j]=new BallStreak.Shape(d*1.5,d,0,1);
+        }
+        double size=ApproachTiming.sizeEta(ts,ys,ss,145);
+        check(Math.abs(size-16)<1e-6,"perspective size timing "+size);
+        check(Math.abs(ApproachTiming.fuseSize(25,size)-21.85)<1e-6,"bounded fusion");
+        BallStreak.Shape saved=ss[2];ss[2]=null;
+        check(Math.abs(ApproachTiming.sizeEta(ts,ys,ss,145)-16)<1e-6,"one missing interior width");
+        ss[2]=saved;
+        ss[4]=new BallStreak.Shape(30,4,1,0);
+        check(Double.isNaN(ApproachTiming.sizeEta(ts,ys,ss,145)),"bad width rejected");
+        ss[4]=null;
+        check(Double.isNaN(ApproachTiming.sizeEta(ts,ys,ss,145)),"missing shape rejected");
+        check(ApproachTiming.fuseSize(100,20)==100,"disagreement rejected");
         System.out.println("ApproachTimingTest PASS");
     }
 }

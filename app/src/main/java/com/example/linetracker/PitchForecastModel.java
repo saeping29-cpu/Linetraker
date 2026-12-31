@@ -16,8 +16,8 @@ public final class PitchForecastModel {
     private long lastSeen=-1, pitchId=0;
     private Forecast observedCrossing;
     private static final class Point {
-        final long t; final double x,y,score;
-        Point(long t,double x,double y,double score){this.t=t;this.x=x;this.y=y;this.score=score;}
+        final long t; final double x,y,score; final BallStreak.Shape shape;
+        Point(long t,double x,double y,double score,BallStreak.Shape shape){this.t=t;this.x=x;this.y=y;this.score=score;this.shape=shape;}
     }
     public static final class Forecast {
         public final long pitchId, firstMs, observedAtMs, crossingMs;
@@ -422,7 +422,7 @@ public final class PitchForecastModel {
         }
         lastSeen=t;
         motionFilter.observe(t,x,y,score);
-        points.addLast(new Point(t,x,y,score));
+        points.addLast(new Point(t,x,y,score,shape));
         while(points.size()>MAX_POINTS || t-points.peekFirst().t>WINDOW)points.removeFirst();
         if(observedCrossing!=null && Math.abs(observedCrossing.targetY-targetY)>.001)observedCrossing=null;
         if(y>=targetY){
@@ -474,7 +474,15 @@ public final class PitchForecastModel {
             Point p0=a.get(n-3),p1=a.get(n-2),p2=a.get(n-1);
             double local=ApproachTiming.acceleratedEta(p0.t,p0.y,p1.t,p1.y,p2.t,p2.y,targetY);
             boolean aligned=shape!=null && shape.agrees(p2.x-p1.x,p2.y-p1.y);
-            eta=ApproachTiming.blend(eta,local,aligned);
+            // Reject contradictory streaks before granting a stronger acceleration correction.
+            boolean contradictory=p1.shape!=null && p1.shape.length>=p1.shape.width*1.65 &&
+                !p1.shape.agrees(p1.x-p0.x,p1.y-p0.y);
+            eta=ApproachTiming.blend(eta,local,aligned&&!contradictory);
+            if(n>=4 && shape!=null){
+                long[] st=new long[n]; double[] sy=new double[n]; BallStreak.Shape[] ss=new BallStreak.Shape[n];
+                for(int i=0;i<n;i++){Point p=a.get(i);st[i]=p.t;sy[i]=p.y;ss[i]=p.shape;}
+                eta=ApproachTiming.fuseSize(eta,ApproachTiming.sizeEta(st,sy,ss,targetY));
+            }
         }
         Lateral lateral=lateral(a,targetY,travel,t);
         if(lateral==null)return null;

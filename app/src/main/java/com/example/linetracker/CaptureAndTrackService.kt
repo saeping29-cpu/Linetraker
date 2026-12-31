@@ -77,6 +77,7 @@ class CaptureAndTrackService : Service() {
     private lateinit var picker: SwingTargetPicker
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
     private var targetY = 0.60f
+    private val responseCalibration = SwingTimingModel.ResponseCalibration()
     private var responseMs = 70L
     private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean,
         val guess: GameGuessHitDetector.Reading?)
@@ -197,6 +198,7 @@ class CaptureAndTrackService : Service() {
                 hudView.postInvalidate()
             },
             onLatencyChanged = { ms ->
+                responseCalibration.reset()
                 responseMs = ms.coerceIn(0, 150)
                 timingPrefs.edit().putLong("response_ms", responseMs).apply()
                 swing.configure(targetY, responseMs)
@@ -217,9 +219,10 @@ class CaptureAndTrackService : Service() {
             onChooseSwingTarget = { chooseSwingTarget() },
             onTimingFeedback = { value ->
                 if (swing.feedback(value)) {
-                    responseMs = SwingTimingModel.adjustedLatency(responseMs, value)
+                    responseMs = responseCalibration.rate(responseMs, value)
                     timingPrefs.edit().putLong("response_ms", responseMs).apply()
                     swing.configure(targetY, responseMs)
+                    visionHandler.post { trackerEngine.latencyOffsetMs = responseMs }
                     controlPanelView.updateLatency(responseMs)
                     controlPanelView.updateTimingStatus("피드백 반영 · ${responseMs}ms")
                 } else {
