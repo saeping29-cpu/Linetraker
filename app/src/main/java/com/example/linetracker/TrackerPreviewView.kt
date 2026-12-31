@@ -45,10 +45,10 @@ class TrackerPreviewView(context: Context) : View(context) {
             area.centerX() + iw / 2, area.centerY() + ih / 2)
         paint.color = Color.WHITE
         canvas.drawBitmap(image, null, dest, paint)
-        if (result != null && region.width() > 0 && region.height() > 0) {
+        if (result != null && !result.isPredicted && region.width() > 0 && region.height() > 0) {
             val x = dest.left + (result.x - region.left) / region.width() * dest.width()
             val y = dest.top + (result.y - region.top) / region.height() * dest.height()
-            paint.color = if (result.isStrikePredicted) Color.GREEN else Color.RED
+            paint.color = DetectionDisplay.color(result.isStrikePredicted)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f * density
             canvas.drawCircle(x, y, maxOf(5f * density, result.radius / region.width() * dest.width()), paint)
