@@ -24,6 +24,10 @@ public final class SwingTimingModel {
             this.crossingX=crossingX; this.residual=residual;
         }
     }
+    /** User feedback: -1 early, 0 on time, +1 late. */
+    public static long adjustedLatency(long current, int feedback) {
+        return Math.max(0,Math.min(150,current+Integer.signum(feedback)*5));
+    }
     public void reset() { points.clear(); lastSeen=-1; fired=false; }
     public void missing(long now) {
         if(lastSeen>=0 && now-lastSeen>MAX_GAP_MS) points.clear();
