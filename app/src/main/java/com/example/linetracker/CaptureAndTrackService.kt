@@ -58,11 +58,12 @@ class CaptureAndTrackService : Service() {
     private val renderHud = Runnable {
         val latest = latestHud.getAndSet(null)
         pendingHud.set(false)
-        if (isTrackingActive && latest != null) {
+        if (!closing && isTrackingActive && latest != null) {
             hudView.showRoiGuide = !latest.second
             hudView.updateDetection(latest.first)
         }
     }
+    @Volatile private var closing = false
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
     private lateinit var swing: SwingCoordinator
@@ -76,11 +77,11 @@ class CaptureAndTrackService : Service() {
         override fun run() {
             val frame = latestSwingFrame.getAndSet(null)
             swingPostPending.set(false)
-            if (frame != null && isAutoSwingEnabled) {
+            if (!closing && frame != null && isAutoSwingEnabled) {
                 swing.onFrame(frame.first, frame.second)
                 if (!swing.isEnabled) disarmSwing()
             }
-            if (latestSwingFrame.get() != null && swingPostPending.compareAndSet(false, true))
+            if (!closing && latestSwingFrame.get() != null && swingPostPending.compareAndSet(false, true))
                 mainHandler.post(this)
         }
     }
@@ -241,18 +242,23 @@ class CaptureAndTrackService : Service() {
         )
 
         imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            if (closing) return@setOnImageAvailableListener
+            val image = try { reader.acquireLatestImage() }
+            catch (e: Exception) {
+                if (!closing) handleFrameError("acquire_image", e)
+                null
+            } ?: return@setOnImageAvailableListener
             try {
-                if (!isTrackingActive) return@setOnImageAvailableListener
+                if (closing || !isTrackingActive) return@setOnImageAvailableListener
 
                 val plane = image.planes[0]
                 val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
-                val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * screenWidth
-
-                val paddedWidth = screenWidth + rowPadding / pixelStride
-                val rgbaMat = Mat(screenHeight, paddedWidth, CvType.CV_8UC4, buffer)
+                require(buffer.isDirect && FrameInputLayout.fits(screenWidth, screenHeight,
+                    plane.pixelStride, plane.rowStride, buffer.remaining())) {
+                    "Invalid RGBA frame: ${screenWidth}x${screenHeight}, pixelStride=${plane.pixelStride}, rowStride=${plane.rowStride}, bytes=${buffer.remaining()}"
+                }
+                val rgbaMat = Mat(screenHeight, screenWidth, CvType.CV_8UC4,
+                    buffer.slice(), plane.rowStride.toLong())
 
                 val now = SystemClock.elapsedRealtime()
                 val result = try {
@@ -260,6 +266,7 @@ class CaptureAndTrackService : Service() {
                     recordFrame(rgbaMat, detection)
                     detection
                 } finally { rgbaMat.release() }
+                if (closing || !isTrackingActive) return@setOnImageAvailableListener
                 frameCount++
                 if (fpsStart == 0L) fpsStart = now
                 if (now - fpsStart >= 1000) {
@@ -278,10 +285,28 @@ class CaptureAndTrackService : Service() {
                     latestSwingFrame.set(now to result)
                     if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
                 }
+            } catch (e: Exception) {
+                if (!closing) handleFrameError("capture_frame", e)
             } finally {
-                image.close()
+                try { image.close() }
+                catch (e: Exception) { if (!closing) CrashDiagnostics.recoverable("close_image", e) }
             }
         }, visionHandler)
+    }
+
+    private fun handleFrameError(stage: String, error: Exception) {
+        CrashDiagnostics.recoverable(stage, error)
+        // Discard stale observations; never fire a swing from a failed frame.
+        latestHud.set(null)
+        latestSwingFrame.set(null)
+        try { trackerEngine.reset() }
+        catch (e: Exception) { CrashDiagnostics.recoverable("tracker_reset", e) }
+        mainHandler.post {
+            if (!closing) {
+                disarmSwing()
+                hudView.updateDetection(null)
+            }
+        }
     }
 
     private fun disarmSwing() {
@@ -448,18 +473,27 @@ class CaptureAndTrackService : Service() {
     }
 
     override fun onDestroy() {
+        closing = true
+        isTrackingActive = false
         isAutoSwingEnabled = false
+        latestHud.set(null)
+        latestSwingFrame.set(null)
+        mainHandler.removeCallbacks(renderHud)
+        mainHandler.removeCallbacks(deliverSwing)
         if (::picker.isInitialized) picker.close()
         if (::swing.isInitialized) swing.close { file -> saveDiagnostics(file) }
         super.onDestroy()
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
         mediaProjection?.stop()
-        visionHandler.post {
-            finishRecording()
-            imageReader?.close()
-            trackerEngine.close()
-            visionThread.quitSafely()
+        if (::visionHandler.isInitialized) visionHandler.post {
+            try { finishRecording() }
+            catch (e: Exception) { CrashDiagnostics.recoverable("finish_recording", e) }
+            try { imageReader?.close() }
+            catch (e: Exception) { CrashDiagnostics.recoverable("close_reader", e) }
+            try { if (::trackerEngine.isInitialized) trackerEngine.close() }
+            catch (e: Exception) { CrashDiagnostics.recoverable("close_tracker", e) }
+            finally { visionThread.quitSafely() }
         }
         if (::hudView.isInitialized) windowManager.removeView(hudView)
         if (::controlPanelView.isInitialized) windowManager.removeView(controlPanelView)
