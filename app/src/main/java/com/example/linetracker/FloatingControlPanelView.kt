@@ -29,6 +29,7 @@ class FloatingControlPanelView(
     private var isAutoSwingEnabled = false
     private val statusDot: TextView
     private val infoText: TextView
+    private val zoneText: TextView
     private val recordButton: Button
     private val fpsText: TextView
     private val timingText: TextView
@@ -187,6 +188,12 @@ class FloatingControlPanelView(
         addView(feedbackRow)
 
         // 실시간 좌표/판정 로그
+        zoneText = TextView(context).apply {
+            text = "게임 존 찾는 중 · 자동 타격 대기"
+            setTextColor(Color.LTGRAY)
+            textSize = 11f
+        }
+        addView(zoneText)
         infoText = TextView(context).apply {
             text = "공: 대기 중\n궤적: -"
             setTextColor(Color.rgb(176, 190, 197))
@@ -256,8 +263,14 @@ class FloatingControlPanelView(
         post { fpsText.text = "처리 속도: ${fps} fps\n$line$recording" }
     }
 
-    fun updateTelemetry(result: BallDetectionResult?) {
+    fun updateTelemetry(result: BallDetectionResult?, zone: android.graphics.RectF?, targetY: Float) {
         post {
+            val zoneStatus = when {
+                zone == null -> "게임 존 찾는 중 · 자동 타격 대기"
+                targetY < zone.top || targetY > zone.bottom -> "게임 존 설정 완료 · 타격 기준선 존 밖"
+                else -> "게임 존 자동 설정 완료"
+            }
+            if (zoneText.text.toString() != zoneStatus) zoneText.text = zoneStatus
             if (result == null) {
                 infoText.text = "공: 탐색 중...\n궤적: -"
             } else {
@@ -280,4 +293,5 @@ class FloatingControlPanelView(
         }
     }
 }
+
 

@@ -30,6 +30,7 @@ public final class ForestBallDetector {
     private final RegionFrameHistory history;
     private final BallFrameFeatures features=new BallFrameFeatures();
     private final FrameBallSelector selector=new FrameBallSelector();
+    private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final BallRingRadius ringRadius=new BallRingRadius();
     private final Mat scaled=new Mat(),image=new Mat(),gray=new Mat(),fl=new Mat(),base=new Mat(),blur=new Mat(),
         diff=new Mat(),dog=new Mat(),motion=new Mat(),motionRank=new Mat(),dilated=new Mat(),
@@ -83,6 +84,7 @@ public final class ForestBallDetector {
     }
     public int candidateCount(){return count;}
     public boolean isTrajectoryBlocked(){return trajectoryBlocked;}
+    public GameStrikeZoneDetector.Zone strikeZone(long now){return zoneDetector.current(now);}
     private float[] past(int offset,long now) {
         long t=offset==0?t1:t2;
         return t<0 || now<=t || now-t>500?null:(offset==0?p1:p2);
@@ -157,6 +159,8 @@ public final class ForestBallDetector {
         Imgproc.cvtColor(image,hsv,Imgproc.COLOR_BGR2HSV);hsv.get(0,0,hsvValues);
         boolean sceneCut=cut(),block=banner() || !pitchCamera();
         trajectoryBlocked=block || sceneCut;
+        if(block)zoneDetector.reset();
+        else if(!sceneCut)zoneDetector.update(hsvValues,now);
         if(block || sceneCut){selector.select(Collections.emptyList(),now,block,sceneCut);remember(now);return null;}
         float[] previous=past(0,now),previous2=past(1,now);
         long blurStart=System.nanoTime();
@@ -201,7 +205,8 @@ public final class ForestBallDetector {
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
         return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,radius,hit);
     }
-    public void reset(){history.clear();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
+    public void reset(){history.clear();zoneDetector.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
+
 

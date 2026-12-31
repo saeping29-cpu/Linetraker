@@ -8,7 +8,9 @@ class BallOverlayHudView(context: Context) : View(context) {
 
     var showRoiGuide = true
     var roiRatio = DetectionRegion.bounds()
-    var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
+    val defaultStrikeZone = RectF(0.45f, 0.41f, 0.55f, 0.63f)
+    var strikeZoneRatio = RectF(defaultStrikeZone)
+    var zoneCalibrated = false
     var swingTriggerYRatio = 0.60f
 
     private var currentDetection: BallDetectionResult? = null
@@ -55,7 +57,9 @@ class BallOverlayHudView(context: Context) : View(context) {
                 w * roiRatio.right, h * roiRatio.bottom,
                 roiPaint
             )
-            // 스트라이크 존 표시
+            // A gray guide is only a placeholder until the game outline is confirmed.
+            szPaint.color = if (zoneCalibrated) Color.argb(160, 255, 235, 59)
+                else Color.argb(150, 180, 180, 180)
             canvas.drawRect(
                 w * strikeZoneRatio.left, h * strikeZoneRatio.top,
                 w * strikeZoneRatio.right, h * strikeZoneRatio.bottom,
@@ -77,3 +81,4 @@ class BallOverlayHudView(context: Context) : View(context) {
         }
     }
 }
+

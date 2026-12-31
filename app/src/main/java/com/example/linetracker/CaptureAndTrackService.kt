@@ -57,14 +57,17 @@ class CaptureAndTrackService : Service() {
     private var recordingNs = 0L
     private var lastUi = 0L
     private val pendingHud = AtomicBoolean(false)
-    private val latestHud = AtomicReference<Pair<BallDetectionResult?, Boolean>?>(null)
+    private data class HudFrame(val hit: BallDetectionResult?, val scene: Boolean, val zone: android.graphics.RectF?)
+    private val latestHud = AtomicReference<HudFrame?>(null)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val renderHud = Runnable {
         val latest = latestHud.getAndSet(null)
         pendingHud.set(false)
         if (!closing && isTrackingActive && latest != null) {
-            hudView.showRoiGuide = !latest.second
-            hudView.updateDetection(latest.first)
+            hudView.showRoiGuide = !latest.scene
+            hudView.zoneCalibrated = latest.zone != null
+            hudView.strikeZoneRatio = latest.zone ?: hudView.defaultStrikeZone
+            hudView.updateDetection(latest.hit)
         }
     }
     @Volatile private var closing = false
@@ -313,11 +316,11 @@ class CaptureAndTrackService : Service() {
                     recordingNs = 0L
                     fpsStart = now
                 }
-                latestHud.set(result to trackerEngine.sceneChanging)
+                latestHud.set(HudFrame(result, trackerEngine.sceneChanging, trackerEngine.detectedStrikeZone))
                 if (pendingHud.compareAndSet(false, true)) mainHandler.post(renderHud)
                 if (now - lastUi >= 100) {
                     lastUi = now
-                    controlPanelView.updateTelemetry(result)
+                    controlPanelView.updateTelemetry(result, trackerEngine.detectedStrikeZone, targetY)
                 }
 
             } catch (e: Exception) {
@@ -536,4 +539,5 @@ class CaptureAndTrackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+
 

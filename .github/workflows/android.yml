@@ -45,6 +45,11 @@ jobs:
           mkdir -p /tmp/feature-tests
           javac -d /tmp/feature-tests app/src/main/java/com/example/linetracker/BallFrameFeatures.java tools/FeatureParityTest.java
           java -cp /tmp/feature-tests com.example.linetracker.FeatureParityTest
+      - name: Test automatic game strike zone
+        run: |
+          mkdir -p /tmp/zone-tests
+          javac -d /tmp/zone-tests app/src/main/java/com/example/linetracker/GameStrikeZoneDetector.java tools/GameStrikeZoneDetectorTest.java
+          java -cp /tmp/zone-tests com.example.linetracker.GameStrikeZoneDetectorTest
       - name: Test crash regression and ball ring
         run: |
           mkdir -p /tmp/ring-tests
@@ -71,4 +76,5 @@ jobs:
         with:
           name: LineTracker-debug
           path: app/build/outputs/apk/debug/*.apk
+
 

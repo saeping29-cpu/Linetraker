@@ -33,6 +33,9 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     val isForestActive: Boolean get() = forest != null && !forestFailed
     val trajectoryBlocked: Boolean get() = forestFailed || (forest?.isTrajectoryBlocked() ?: true)
     val roiRatio = DetectionRegion.bounds()
+    // The learned detector uses only a confirmed game outline for forecasts.
+    @Volatile var detectedStrikeZone: RectF? = null
+        private set
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f
     var latencyOffsetMs = 70L
@@ -75,11 +78,6 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 consecutiveForestErrors = 0
                 candidateCount = detector.candidateCount()
                 sceneChanging = false
-                if (hit == null) {
-                    if (detector.isTrajectoryBlocked()) pitchForecast.reset()
-                    else pitchForecast.missing(timestampMs)
-                    return null
-                }
                 // Exact ROI transform used by ForestBallDetector; do not move the measured ball.
                 val left = (screenWidth * DetectionRegion.LEFT + 99) / 100
                 val right = screenWidth * DetectionRegion.RIGHT / 100
@@ -87,11 +85,26 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 val bottom = screenHeight * DetectionRegion.BOTTOM / 100
                 val rw = (right - left).toDouble()
                 val rh = (bottom - top).toDouble()
+                val zone = detector.strikeZone(timestampMs)
+                detectedStrikeZone = zone?.let {
+                    RectF(((left + it.left * rw / 152.0) / screenWidth).toFloat(),
+                        ((top + it.top * rh / 275.0) / screenHeight).toFloat(),
+                        ((left + it.right * rw / 152.0) / screenWidth).toFloat(),
+                        ((top + it.bottom * rh / 275.0) / screenHeight).toFloat())
+                }
+                if (hit == null) {
+                    if (detector.isTrajectoryBlocked() || zone == null) pitchForecast.reset()
+                    else pitchForecast.missing(timestampMs)
+                    return null
+                }
                 val line = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
-                val zoneLeft = (screenWidth * strikeZoneRatio.left - left) * 152.0 / rw
-                val zoneRight = (screenWidth * strikeZoneRatio.right - left) * 152.0 / rw
-                val forecast = pitchForecast.observe(timestampMs, hit.observedX[0].toDouble(),
-                    hit.observedY[0].toDouble(), hit.score, zoneLeft, zoneRight, line)
+                val forecast = if (zone != null && line >= zone.top && line <= zone.bottom) {
+                    pitchForecast.observe(timestampMs, hit.observedX[0].toDouble(),
+                        hit.observedY[0].toDouble(), hit.score, zone.left.toDouble(), zone.right.toDouble(), line)
+                } else {
+                    pitchForecast.reset()
+                    null
+                }
                 val impactX = forecast?.let { (left + it.crossingX * rw / 152.0).toFloat() } ?: hit.x
                 val impactY = forecast?.let { (top + it.targetY * rh / 275.0).toFloat() } ?: hit.y
                 return BallDetectionResult(hit.x, hit.y, hit.radius,
@@ -104,6 +117,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)
                 pitchForecast.reset()
+                detectedStrikeZone = null
                 consecutiveForestErrors++
                 try { detector.reset() }
                 catch (resetError: Exception) {
@@ -315,6 +329,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     fun reset() {
         forest?.reset()
+        detectedStrikeZone = null
         pitchForecast.reset()
         forestFailed = false
         consecutiveForestErrors = 0
@@ -329,4 +344,5 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
     fun close() { reset(); forest?.close(); kernel.release() }
 }
+
 
