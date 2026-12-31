@@ -33,10 +33,6 @@ class BallOverlayHudView(context: Context) : View(context) {
         pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
     }
 
-    private val ballFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
     private val ballRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 5f
@@ -93,12 +89,8 @@ class BallOverlayHudView(context: Context) : View(context) {
                 canvas.drawLine(ball.displayX, ball.displayY, ball.predictedImpactX, ball.predictedImpactY, trajectoryPaint)
             }
 
-            // 공 위에 반투명 색상 채우기
-            ballFillPaint.color = Color.argb(175, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            if (!ball.isPredicted) canvas.drawCircle(ball.displayX, ball.displayY, ball.radius + 4f, ballFillPaint)
-
-            // 공 바깥쪽 링
-            ballRingPaint.color = baseColor
+            // 공을 가리지 않고 감싸는 원만 표시한다. 스트라이크 판정이면 노란색.
+            ballRingPaint.color = if (ball.isStrikePredicted) Color.YELLOW else Color.rgb(0, 230, 118)
             canvas.drawCircle(ball.displayX, ball.displayY, ball.radius + 12f, ballRingPaint)
 
             // 상태 텍스트
