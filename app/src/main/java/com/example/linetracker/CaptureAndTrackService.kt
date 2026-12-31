@@ -202,6 +202,17 @@ class CaptureAndTrackService : Service() {
                 }
             },
             onChooseSwingTarget = { chooseSwingTarget() },
+            onTimingFeedback = { value ->
+                if (swing.feedback(value)) {
+                    responseMs = SwingTimingModel.adjustedLatency(responseMs, value)
+                    timingPrefs.edit().putLong("response_ms", responseMs).apply()
+                    swing.configure(targetY, responseMs)
+                    controlPanelView.updateLatency(responseMs)
+                    controlPanelView.updateTimingStatus("피드백 반영 · ${responseMs}ms")
+                } else {
+                    Toast.makeText(this, "최근 타격 후 한 번만 평가할 수 있습니다", Toast.LENGTH_SHORT).show()
+                }
+            },
             initialTargetY = targetY,
             initialLatency = responseMs,
             onRecordToggle = { visionHandler.post { toggleRecording() } },
