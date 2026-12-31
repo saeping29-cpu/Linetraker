@@ -74,7 +74,12 @@ class BallOverlayHudView(context: Context) : View(context) {
             if (ball.isPredicted || !ball.x.isFinite() || !ball.y.isFinite() ||
                 !ball.radius.isFinite() || ball.radius <= 0f) return@let
             // Draw the ring outside the observed ball. Keep its image visible.
-            ballRingPaint.color = if (ball.observations.isNotEmpty())
+            val guessCall = ball.guess?.takeIf {
+                it.valid(android.os.SystemClock.elapsedRealtime()) && it.matches(ball.forecast)
+            }?.call
+            ballRingPaint.color = if (guessCall != null)
+                DetectionDisplay.forecastColor(guessCall)
+            else if (ball.observations.isNotEmpty())
                 DetectionDisplay.forecastColor(ball.forecast?.call)
             else DetectionDisplay.color(ball.isStrikePredicted)
             canvas.drawCircle(ball.x, ball.y, ball.radius + ballRingPaint.strokeWidth / 2f + 1f, ballRingPaint)
