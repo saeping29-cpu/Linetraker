@@ -311,6 +311,59 @@ public final class PitchForecastModel {
         uncertainty+=Math.max(0,distance-Math.abs(u[0]))*.025+curveDisagreement;
         return new Lateral(prediction,clamp(uncertainty,3,60));
     }
+    /** Advisory early estimate. Its probability is model-based and uncalibrated.
+     * It does not authorize a gesture before the full forecast passes the deadline checks.
+     */
+    public static final class Preview {
+        public final long observedAtMs, crossingMs;
+        public final double crossingX, sigmaX, strikeProbability;
+        public final int samples;
+        Preview(long observedAtMs,long crossingMs,double crossingX,double sigmaX,double probability,int samples){
+            this.observedAtMs=observedAtMs;this.crossingMs=crossingMs;this.crossingX=crossingX;
+            this.sigmaX=sigmaX;this.strikeProbability=probability;this.samples=samples;
+        }
+    }
+    private static double normalCdf(double z){
+        // Stable approximation to the standard normal CDF.
+        double a=Math.abs(z),t=1/(1+.2316419*a);
+        double tail=.3989422804*Math.exp(-a*a/2)*t*
+            (.319381530+t*(-.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429))));
+        return z>=0?1-tail:tail;
+    }
+    public Preview preview(long now,double left,double right,double target){
+        if(lastSeen!=now || points.size()<3 || observedCrossing!=null ||
+           !Double.isFinite(left) || !Double.isFinite(right) || left>=right || !Double.isFinite(target))return null;
+        Point first=points.peekFirst(),last=points.peekLast();
+        double span=last.t-first.t,travel=last.y-first.y;
+        if(span<12 || travel<3 || last.y>=target)return null;
+        double sw=0,mt=0,my=0,mx=0;
+        for(Point p:points){
+            double w=clamp(p.score,.2,1);
+            sw+=w;mt+=w*(p.t-now);my+=w*p.y;mx+=w*p.x;
+        }
+        mt/=sw;my/=sw;mx/=sw;
+        double tt=0,ty=0,yy=0,yx=0;
+        for(Point p:points){
+            double w=clamp(p.score,.2,1),dt=(p.t-now)-mt,dy=p.y-my;
+            tt+=w*dt*dt;ty+=w*dt*dy;yy+=w*dy*dy;yx+=w*dy*(p.x-mx);
+        }
+        if(tt<1 || yy<1)return null;
+        double vy=ty/tt,slope=yx/yy;
+        if(vy<.04 || vy>3.5 || Math.abs(slope)>2)return null;
+        double eta=(target-(my-vy*mt))/vy;
+        if(!Double.isFinite(eta) || eta<=0 || eta>500)return null;
+        double cx=mx+slope*(target-my),residual=0;
+        for(Point p:points){
+            double e=p.x-(mx+slope*(p.y-my));
+            residual+=clamp(p.score,.2,1)*e*e;
+        }
+        // Extrapolation grows more uncertain when the observed flight is short.
+        double sigma=Math.max(4,Math.sqrt(residual/sw)+
+            Math.max(0,target-last.y)*(.10+.12/Math.max(1,travel/8)));
+        double probability=clamp(normalCdf((right-cx)/sigma)-normalCdf((left-cx)/sigma),0,1);
+        if(!Double.isFinite(cx) || !Double.isFinite(probability))return null;
+        return new Preview(now,now+Math.round(eta),cx,sigma,probability,points.size());
+    }
     public Forecast observe(long t,double x,double y,double score,double left,double right,double targetY){
         if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(score)
             || x<0||x>152||y<0||y>275||score<.20||!Double.isFinite(targetY)
