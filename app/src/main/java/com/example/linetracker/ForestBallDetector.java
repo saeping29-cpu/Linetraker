@@ -29,6 +29,7 @@ public final class ForestBallDetector {
     private final RegionFrameHistory history;
     private final BallFrameFeatures features=new BallFrameFeatures();
     private final FrameBallSelector selector=new FrameBallSelector();
+    private final BallRingRadius ringRadius=new BallRingRadius();
     private final Mat scaled=new Mat(),image=new Mat(),gray=new Mat(),fl=new Mat(),base=new Mat(),blur=new Mat(),
         diff=new Mat(),dog=new Mat(),motion=new Mat(),motionRank=new Mat(),dilated=new Mat(),
         kernel=Mat.ones(3,3,CvType.CV_8U),hsv=new Mat(),oldGray=new Mat(),oldFloat=new Mat(),
@@ -48,13 +49,13 @@ public final class ForestBallDetector {
         Peak(int at,float score){this.at=at;this.score=score;}
     }
     public static final class Detection {
-        public final float x,y;
+        public final float x,y,radius;
         public final double score;
         public final long[] observedTimes;
         public final float[] observedX,observedY;
         public final double[] observedScores;
-        Detection(float x,float y,BallTrackletSelector.Observation p) {
-            this.x=x;this.y=y;this.score=p.score;
+        Detection(float x,float y,float radius,BallTrackletSelector.Observation p) {
+            this.x=x;this.y=y;this.radius=radius;this.score=p.score;
             observedTimes=new long[]{p.time};observedX=new float[]{p.x};
             observedY=new float[]{p.y};observedScores=new double[]{p.score};
         }
@@ -172,7 +173,10 @@ public final class ForestBallDetector {
         }
         BallTrackletSelector.Observation hit=selector.select(candidates,now,false,sceneCut);
         history.append(image,now);
-        return hit==null?null:new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,hit);
+        if(hit==null)return null;
+        float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
+            Math.max((right-left)/(float)W,(bottom-top)/(float)H);
+        return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,radius,hit);
     }
     public void reset(){history.clear();selector.reset();hasScenePrevious=false;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
