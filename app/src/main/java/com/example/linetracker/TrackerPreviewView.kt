@@ -31,6 +31,9 @@ class TrackerPreviewView(context: Context) : View(context) {
         val result = detection
         val status = when {
             result == null -> "공 탐색 중"
+            result.forecast?.call == PitchForecastModel.Call.STRIKE -> "예상 스트라이크"
+            result.forecast?.call == PitchForecastModel.Call.BALL -> "예상 볼"
+            result.observations.isNotEmpty() -> "판정 대기"
             result.isStrikePredicted -> "스트라이크"
             else -> "볼"
         }
@@ -48,7 +51,8 @@ class TrackerPreviewView(context: Context) : View(context) {
         if (result != null && !result.isPredicted && region.width() > 0 && region.height() > 0) {
             val x = dest.left + (result.x - region.left) / region.width() * dest.width()
             val y = dest.top + (result.y - region.top) / region.height() * dest.height()
-            paint.color = DetectionDisplay.color(result.isStrikePredicted)
+            paint.color = if (result.observations.isNotEmpty()) DetectionDisplay.forecastColor(result.forecast?.call)
+                else DetectionDisplay.color(result.isStrikePredicted)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f * density
             canvas.drawCircle(x, y, maxOf(5f * density, result.radius / region.width() * dest.width()), paint)
