@@ -78,7 +78,8 @@ class CaptureAndTrackService : Service() {
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
     private var targetY = 0.60f
     private var responseMs = 70L
-    private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean)
+    private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean,
+        val guess: GameGuessHitDetector.Reading?)
     private val latestSwingFrame = AtomicReference<SwingFrame?>(null)
     private val swingPostPending = AtomicBoolean(false)
     private val deliverSwing = object : Runnable {
@@ -86,7 +87,7 @@ class CaptureAndTrackService : Service() {
             val frame = latestSwingFrame.getAndSet(null)
             swingPostPending.set(false)
             if (!closing && frame != null && isAutoSwingEnabled) {
-                swing.onFrame(frame.time, frame.hit, frame.blocked)
+                swing.onFrame(frame.time, frame.hit, frame.blocked, frame.guess)
                 if (!swing.isEnabled) disarmSwing()
             }
             if (!closing && latestSwingFrame.get() != null && swingPostPending.compareAndSet(false, true))
@@ -281,6 +282,7 @@ class CaptureAndTrackService : Service() {
                     // Timing uses each processed frame before video encoding or overlay work.
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
                         val blocked = trackerEngine.trajectoryBlocked
+                        val guess = trackerEngine.guessReading(now)
                         // Preserve unconsumed observations over a miss. A scene
                         // cut must reach the main thread before later frames.
                         latestSwingFrame.updateAndGet { previous ->
@@ -288,8 +290,9 @@ class CaptureAndTrackService : Service() {
                                 now >= previous.time && now - previous.time <= PitchForecastModel.MAX_FRAME_AGE_MS
                             when {
                                 previous?.blocked == true -> previous
-                                detection == null && !blocked && recentObservation -> previous
-                                else -> SwingFrame(now, detection, blocked)
+                                detection == null && !blocked && recentObservation ->
+                                    previous!!.copy(guess = guess)
+                                else -> SwingFrame(now, detection, blocked, guess)
                             }
                         }
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
@@ -320,7 +323,8 @@ class CaptureAndTrackService : Service() {
                 if (pendingHud.compareAndSet(false, true)) mainHandler.post(renderHud)
                 if (now - lastUi >= 100) {
                     lastUi = now
-                    controlPanelView.updateTelemetry(result, trackerEngine.detectedStrikeZone, targetY)
+                    controlPanelView.updateTelemetry(result, trackerEngine.detectedStrikeZone, targetY,
+                        trackerEngine.guessReading(now))
                 }
 
             } catch (e: Exception) {
