@@ -256,8 +256,20 @@ class FloatingControlPanelView(
             if (result == null) {
                 infoText.text = "공: 탐색 중...\n궤적: -"
             } else {
-                val verdict = if (result.isPredicted) "위치 예측 중" else if (result.isStrikePredicted) "스트라이크 (존 안)" else "볼 (존 밖)"
-                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${DetectionDisplay.radiusText(result.radius)}px\n궤적: $verdict"
+                val forecast = result.forecast
+                val verdict = when {
+                    result.isPredicted -> "위치 예측 중"
+                    forecast?.call == PitchForecastModel.Call.STRIKE -> "예상 스트라이크"
+                    forecast?.call == PitchForecastModel.Call.BALL -> "예상 볼"
+                    result.observations.isNotEmpty() -> "판정 대기"
+                    result.isStrikePredicted -> "스트라이크 (존 안)"
+                    else -> "볼 (존 밖)"
+                }
+                val detail = if (forecast == null) "" else {
+                    val eta = if (forecast.crossed) "통과" else "${(forecast.crossingMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)}ms 후"
+                    " · ${result.predictedImpactX.toInt()},${result.predictedImpactY.toInt()} · $eta"
+                }
+                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${DetectionDisplay.radiusText(result.radius)}px\n궤적: $verdict$detail"
             }
         }
     }
