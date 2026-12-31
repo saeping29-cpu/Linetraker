@@ -30,6 +30,7 @@ public final class ForestBallDetector {
     private final RegionFrameHistory history;
     private final BallFrameFeatures features=new BallFrameFeatures();
     private final FrameBallSelector selector=new FrameBallSelector();
+    private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
     private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final GameGuessHitDetector guessDetector=new GameGuessHitDetector();
     private final BallRingRadius ringRadius=new BallRingRadius();
@@ -60,13 +61,19 @@ public final class ForestBallDetector {
     public static final class Detection {
         public final float x,y,radius;
         public final double score;
+        public final long releaseId;
         public final long[] observedTimes;
         public final float[] observedX,observedY;
         public final double[] observedScores;
-        Detection(float x,float y,float radius,BallTrackletSelector.Observation p) {
-            this.x=x;this.y=y;this.radius=radius;this.score=p.score;
-            observedTimes=new long[]{p.time};observedX=new float[]{p.x};
-            observedY=new float[]{p.y};observedScores=new double[]{p.score};
+        Detection(float x,float y,float radius,long releaseId,List<BallTrackletSelector.Observation> points) {
+            BallTrackletSelector.Observation p=points.get(points.size()-1);
+            this.x=x;this.y=y;this.radius=radius;this.score=p.score;this.releaseId=releaseId;
+            int n=points.size();
+            observedTimes=new long[n];observedX=new float[n];observedY=new float[n];observedScores=new double[n];
+            for(int i=0;i<n;i++){
+                p=points.get(i);
+                observedTimes[i]=p.time;observedX[i]=p.x;observedY[i]=p.y;observedScores[i]=p.score;
+            }
         }
     }
     public ForestBallDetector(Context context,Handler handler) throws IOException {
@@ -167,7 +174,9 @@ public final class ForestBallDetector {
         else if(!sceneCut)zoneDetector.update(hsvValues,now);
         if(block || sceneCut)guessDetector.reset();
         else guessDetector.update(hsvValues,zoneDetector.current(now),now);
-        if(block || sceneCut){selector.select(Collections.emptyList(),now,block,sceneCut);remember(now);return null;}
+        if(block || sceneCut){
+            selector.reset();releaseTracker.reset();remember(now);return null;
+        }
         float[] previous=past(0,now),previous2=past(1,now);
         long blurStart=System.nanoTime();
         Imgproc.GaussianBlur(fl,base,AUTO,.6);
@@ -204,14 +213,19 @@ public final class ForestBallDetector {
             if(score>=.20)candidates.add(new BallTrackletSelector.Observation(now,x,y,score));
         }
         modelNs=System.nanoTime()-modelStart;
-        BallTrackletSelector.Observation hit=selector.select(candidates,now,false,sceneCut);
+        ReleaseBallTracker.Result release=releaseTracker.select(candidates,zoneDetector.current(now),now);
+        BallTrackletSelector.Observation fallback=selector.select(candidates,now,false,false);
         remember(now);
-        if(hit==null)return null;
+        if(release==null && releaseTracker.locked())return null;
+        if(release==null && fallback==null)return null;
+        List<BallTrackletSelector.Observation> points=release!=null?release.points:Collections.singletonList(fallback);
+        BallTrackletSelector.Observation hit=points.get(points.size()-1);
         float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
-        return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,radius,hit);
+        return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,
+            radius,release!=null?release.id:0,points);
     }
-    public void reset(){history.clear();zoneDetector.reset();guessDetector.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
+    public void reset(){history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
 
