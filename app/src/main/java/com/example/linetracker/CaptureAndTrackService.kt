@@ -121,6 +121,7 @@ class CaptureAndTrackService : Service() {
             if (::controlPanelView.isInitialized) controlPanelView.updateTimingStatus(message)
         }
         swing.configure(targetY, responseMs)
+        swing.setContactFirst(timingPrefs.getBoolean("contact_first", true))
         trackerEngine.swingTriggerYRatio = targetY
         trackerEngine.latencyOffsetMs = responseMs
         setupOverlayHud()
@@ -214,6 +215,11 @@ class CaptureAndTrackService : Service() {
                     }
                 }
             },
+            onContactFirstChanged = { enabled ->
+                timingPrefs.edit().putBoolean("contact_first", enabled).apply()
+                swing.setContactFirst(enabled)
+            },
+            initialContactFirst = timingPrefs.getBoolean("contact_first", true),
             onChooseSwingTarget = { chooseSwingTarget() },
             onTimingFeedback = { value ->
                 if (swing.feedback(value)) {
