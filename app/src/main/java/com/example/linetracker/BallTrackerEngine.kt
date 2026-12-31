@@ -17,7 +17,8 @@ data class BallDetectionResult(
     val isStrikePredicted: Boolean,
     val predictedImpactX: Float, val predictedImpactY: Float,
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false, val confidence: Double = 0.0,
-    val observations: List<ObservedBall> = emptyList()
+    val observations: List<ObservedBall> = emptyList(),
+    val forecast: PitchForecastModel.Forecast? = null
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -28,6 +29,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     } else null
     private var forestFailed = false
     private var consecutiveForestErrors = 0
+    private val pitchForecast = PitchForecastModel()
     val isForestActive: Boolean get() = forest != null
     val roiRatio = DetectionRegion.bounds()
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
@@ -70,20 +72,35 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 consecutiveForestErrors = 0
                 candidateCount = detector.candidateCount()
                 sceneChanging = false
-                if (hit == null) return null
-                val inside = hit.x >= screenWidth * strikeZoneRatio.left &&
-                    hit.x <= screenWidth * strikeZoneRatio.right &&
-                    hit.y >= screenHeight * strikeZoneRatio.top &&
-                    hit.y <= screenHeight * strikeZoneRatio.bottom
-                // Keep the displayed location observed. Timing is handled separately.
+                if (hit == null) {
+                    if (detector.isTrajectoryBlocked()) pitchForecast.reset()
+                    else pitchForecast.missing(timestampMs)
+                    return null
+                }
+                // Exact ROI transform used by ForestBallDetector; do not move the measured ball.
+                val left = (screenWidth * DetectionRegion.LEFT + 99) / 100
+                val right = screenWidth * DetectionRegion.RIGHT / 100
+                val top = (screenHeight * DetectionRegion.TOP + 99) / 100
+                val bottom = screenHeight * DetectionRegion.BOTTOM / 100
+                val rw = (right - left).toDouble()
+                val rh = (bottom - top).toDouble()
+                val line = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
+                val zoneLeft = (screenWidth * strikeZoneRatio.left - left) * 152.0 / rw
+                val zoneRight = (screenWidth * strikeZoneRatio.right - left) * 152.0 / rw
+                val forecast = pitchForecast.observe(timestampMs, hit.observedX[0].toDouble(),
+                    hit.observedY[0].toDouble(), hit.score, zoneLeft, zoneRight, line)
+                val impactX = forecast?.let { (left + it.crossingX * rw / 152.0).toFloat() } ?: hit.x
+                val impactY = forecast?.let { (top + it.targetY * rh / 275.0).toFloat() } ?: hit.y
                 return BallDetectionResult(hit.x, hit.y, hit.radius,
-                    inside, hit.x, hit.y, false, false, hit.score,
+                    forecast?.call == PitchForecastModel.Call.STRIKE,
+                    impactX, impactY, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
-                    })
+                    }, forecast)
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)
+                pitchForecast.reset()
                 consecutiveForestErrors++
                 try { detector.reset() }
                 catch (resetError: Exception) {
@@ -295,6 +312,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     fun reset() {
         forest?.reset()
+        pitchForecast.reset()
         forestFailed = false
         consecutiveForestErrors = 0
         tracks.clear()
