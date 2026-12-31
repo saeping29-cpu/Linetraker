@@ -60,6 +60,11 @@ jobs:
           mkdir -p /tmp/pitch-tests
           javac -d /tmp/pitch-tests app/src/main/java/com/example/linetracker/{PitchForecastModel,SwingDeadline,DetectionDisplay}.java tools/PitchForecastModelTest.java
           java -cp /tmp/pitch-tests com.example.linetracker.PitchForecastModelTest
+      - name: Test game guess-hit color detection
+        run: |
+          mkdir -p /tmp/guess-tests
+          javac -d /tmp/guess-tests app/src/main/java/com/example/linetracker/{GameGuessHitDetector,GameStrikeZoneDetector,PitchForecastModel}.java tools/GameGuessHitDetectorTest.java
+          java -cp /tmp/guess-tests com.example.linetracker.GameGuessHitDetectorTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |
