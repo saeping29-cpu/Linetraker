@@ -26,7 +26,17 @@ final class FrameBallSelector {
             if(best==null || c.score>best.score) best=c;
             if(last!=null && c.score>=.20) {
                 double d=Math.hypot(c.x-px,c.y-py), q=c.score-.004*d;
-                if(d<=gate && q>nearQuality) {near=c;nearQuality=q;}
+                boolean accelerating=false;
+                if(older!=null && last.time>older.time && c.score>=.23) {
+                    long dt=now-last.time;
+                    double expectedY=py-last.y, actualY=c.y-last.y;
+                    // A baseball rendered in perspective can increase its screen speed rapidly.
+                    accelerating=dt<=75 && expectedY>=3 && actualY>=Math.max(2,.25*expectedY)
+                        && actualY<=Math.min(3.5*dt,3.5*expectedY+10)
+                        && Math.abs(c.x-px)<=14;
+                    if(accelerating)q=c.score-.004*Math.hypot(c.x-px,Math.max(0,Math.abs(c.y-py)-18));
+                }
+                if((d<=gate || accelerating) && q>nearQuality) {near=c;nearQuality=q;}
             }
         }
         if(best==null) return null;
