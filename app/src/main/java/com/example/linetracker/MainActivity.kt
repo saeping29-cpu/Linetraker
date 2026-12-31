@@ -35,6 +35,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val saveErrorReport = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val report = CrashDiagnostics.reportFile(this)
+                val output = contentResolver.openOutputStream(uri) ?: error("Cannot open selected file")
+                output.use { out -> report.inputStream().use { it.copyTo(out) } }
+                Toast.makeText(this, "오류 기록 저장 완료", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                CrashDiagnostics.recoverable("export_error_report", e)
+                Toast.makeText(this, "오류 기록 저장 실패", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -83,6 +99,16 @@ class MainActivity : AppCompatActivity() {
         layout.addView(btnOverlay)
         layout.addView(btnAccessibility)
         layout.addView(btnStart)
+        layout.addView(Button(this).apply {
+            text = "최근 오류 기록 저장"
+            setOnClickListener {
+                if (CrashDiagnostics.reportFile(this@MainActivity).length() > 0) {
+                    saveErrorReport.launch("LineTracker-errors.txt")
+                } else {
+                    Toast.makeText(this@MainActivity, "아직 기록된 오류가 없습니다.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
         setContentView(layout)
     }
 
