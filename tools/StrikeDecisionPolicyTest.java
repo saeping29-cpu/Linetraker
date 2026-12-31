@@ -41,6 +41,11 @@ public final class StrikeDecisionPolicyTest {
         check(p.evaluate(f(2,uncertain,false,8),yellow2,1055)==uncertain,"outside center remains uncertain");
         check(p.evaluate(f(2,uncertain,true,25),yellow2,1055)==uncertain,"large uncertainty blocked");
         check(p.evaluate(f(2,ball,true,8),yellow2,1055)==ball,"strong ball not overridden");
+        p.reset();
+        var greenOne=cue(60,1010,1010);
+        check(p.evaluate(f(4,strike,true,5),greenOne,1050)==ball,"one green blocks while visible");
+        check(p.evaluate(f(4,strike,true,5),null,1055)==strike,"unconfirmed green not latched");
+        p.reset();
         var next=new PitchForecastModel.Forecast(3,1400,1450,1550,190,75,5,100,2,1,0,4,strike,false,true);
         check(p.evaluate(next,green,1450)==strike,"old cue cannot affect new pitch");
         check(p.evaluate(next,null,1541)==uncertain,"stale frame blocked");

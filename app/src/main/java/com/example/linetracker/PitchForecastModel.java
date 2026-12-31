@@ -385,6 +385,9 @@ public final class PitchForecastModel {
         return new Preview(now,now+Math.round(eta),cx,sigma,probability,points.size());
     }
     public Forecast observe(long t,double x,double y,double score,double left,double right,double targetY){
+        return observe(t,x,y,score,left,right,targetY,null);
+    }
+    public Forecast observe(long t,double x,double y,double score,double left,double right,double targetY,BallStreak.Shape shape){
         if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(score)
             || x<0||x>152||y<0||y>275||score<.20||!Double.isFinite(targetY)
             || !Double.isFinite(left)||!Double.isFinite(right)||left>=right
@@ -409,7 +412,12 @@ public final class PitchForecastModel {
             if(dt>=8 && prev.y>prior.y){
                 double step=(prev.y-prior.y)*(t-prev.t)/dt;
                 double expected=prev.y+step;
-                if(Math.abs(y-expected)>Math.max(7,Math.abs(step)*.65))return null;
+                if(Math.abs(y-expected)>Math.max(7,Math.abs(step)*.65)){
+                    boolean supported=shape!=null && shape.agrees(x-prev.x,y-prev.y) &&
+                        y>expected && y<targetY && y-prev.y<=Math.max(12,step*2.8);
+                    if(!supported)return null;
+                    // Keep recent points; the robust fit still tests residuals below.
+                }
             }
         }
         lastSeen=t;
@@ -462,6 +470,12 @@ public final class PitchForecastModel {
         if(err>Math.max(3,travel*.10))return null;
         double distance=targetY-pos;
         double eta=100*2*distance/(v+Math.sqrt(v*v+4*q*distance));
+        if(n>=3 && y<targetY){
+            Point p0=a.get(n-3),p1=a.get(n-2),p2=a.get(n-1);
+            double local=ApproachTiming.acceleratedEta(p0.t,p0.y,p1.t,p1.y,p2.t,p2.y,targetY);
+            boolean aligned=shape!=null && shape.agrees(p2.x-p1.x,p2.y-p1.y);
+            eta=ApproachTiming.blend(eta,local,aligned);
+        }
         Lateral lateral=lateral(a,targetY,travel,t);
         if(lateral==null)return null;
         Lateral kalman=motionFilter.crossing(targetY,eta);

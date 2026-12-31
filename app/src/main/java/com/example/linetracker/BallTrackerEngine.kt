@@ -21,7 +21,8 @@ data class BallDetectionResult(
     val forecast: PitchForecastModel.Forecast? = null,
     val guess: GameGuessHitDetector.Reading? = null,
     val early: PitchForecastModel.Preview? = null,
-    val releaseTracked: Boolean = false
+    val releaseTracked: Boolean = false,
+    val streak: BallStreak.Shape? = null
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -117,7 +118,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     for (i in hit.observedTimes.indices) {
                         forecast = pitchForecast.observe(hit.observedTimes[i], hit.observedX[i].toDouble(),
                             hit.observedY[i].toDouble(), hit.observedScores[i],
-                            zone.left.toDouble(), zone.right.toDouble(), line)
+                            zone.left.toDouble(), zone.right.toDouble(), line,
+                            if (i == hit.observedTimes.lastIndex) hit.shape else null)
                     }
                     early = pitchForecast.preview(timestampMs, zone.left.toDouble(), zone.right.toDouble(), line)
                 } else {
@@ -131,7 +133,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     impactX, impactY, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
-                    }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0)
+                    }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0, hit.shape)
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)

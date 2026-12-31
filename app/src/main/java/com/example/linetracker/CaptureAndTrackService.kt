@@ -121,12 +121,6 @@ class CaptureAndTrackService : Service() {
             if (::controlPanelView.isInitialized) controlPanelView.updateTimingStatus(message)
         }
         swing.configure(targetY, responseMs)
-        // Previous versions defaulted to swinging at balls too. Migrate once.
-        if (!timingPrefs.getBoolean("strike_mode_v7_migrated", false)) {
-            timingPrefs.edit().putBoolean("contact_first", false)
-                .putBoolean("strike_mode_v7_migrated", true).apply()
-        }
-        swing.setContactFirst(timingPrefs.getBoolean("contact_first", false))
         trackerEngine.swingTriggerYRatio = targetY
         trackerEngine.latencyOffsetMs = responseMs
         setupOverlayHud()
@@ -220,11 +214,6 @@ class CaptureAndTrackService : Service() {
                     }
                 }
             },
-            onContactFirstChanged = { enabled ->
-                timingPrefs.edit().putBoolean("contact_first", enabled).apply()
-                swing.setContactFirst(enabled)
-            },
-            initialContactFirst = timingPrefs.getBoolean("contact_first", false),
             onChooseSwingTarget = { chooseSwingTarget() },
             onTimingFeedback = { value ->
                 if (swing.feedback(value)) {

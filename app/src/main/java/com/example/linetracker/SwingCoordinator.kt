@@ -21,16 +21,11 @@ class SwingCoordinator(
     private val io = Executors.newSingleThreadExecutor()
     private val eventFile = File(context.cacheDir, "SwingTiming_${System.currentTimeMillis()}.jsonl")
     private val writer = eventFile.bufferedWriter()
-    private val contactPlanner = ContactSwingPlanner()
-    private var contactFirst = false
     private val strikePolicy = StrikeDecisionPolicy(try {
         context.assets.open("strike_calibration.properties").use { ProbabilityCalibration.load(it) }
     } catch (_: Exception) { null })
     private var lastCalibrationSamplePitch = -1L
     private var rawDecision: PitchForecastModel.Forecast? = null
-    private var contactScheduledAt = -1L
-    private var lastContactScheduled = -1L
-    private val contactFire = Runnable { dispatchContact() }
     private var enabled = false
     val isEnabled: Boolean get() = enabled
     private var enabledAt = 0L
@@ -87,20 +82,8 @@ class SwingCoordinator(
         prefs.edit().putFloat("x", x.coerceIn(0f, 1f)).putFloat("y", y.coerceIn(0f, 1f))
             .putString("package", pkg).apply()
     }
-    fun setContactFirst(value: Boolean) {
-        if (contactFirst == value) return
-        contactFirst = value
-        strikePolicy.reset()
-        cancel()
-        contactPlanner.reset()
-        if (enabled) {
-            enabledAt = SystemClock.elapsedRealtime()
-            report("타격 모드 변경 · 대기")
-        }
-    }
     fun setEnabled(value: Boolean): Boolean {
         cancel()
-        contactPlanner.reset()
         enabled = false
         strikePolicy.reset()
         if (!value) {
@@ -116,7 +99,7 @@ class SwingCoordinator(
         }
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "사용자 활성화")
+        event("armed", "v8.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -124,7 +107,6 @@ class SwingCoordinator(
         targetY = y.coerceIn(0.50f, 0.62f)
         latency = delay.coerceIn(0, 150)
         cancel()
-        contactPlanner.reset()
         if (enabled) { enabledAt = SystemClock.elapsedRealtime(); report("설정 변경 · 대기") }
     }
     fun feedback(value: Int): Boolean {
@@ -134,12 +116,7 @@ class SwingCoordinator(
         event("user_feedback", when { value < 0 -> "early"; value > 0 -> "late"; else -> "on_time" })
         return true
     }
-    private fun cancelContact() {
-        main.removeCallbacks(contactFire)
-        contactScheduledAt = -1
-    }
     private fun cancel() {
-        cancelContact()
         main.removeCallbacks(fire)
         scheduledAt = -1
         decision = null
@@ -162,7 +139,6 @@ class SwingCoordinator(
             strikePolicy.evaluate(pendingRaw, latestGuess, now) != PitchForecastModel.Call.STRIKE) cancel()
         if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
             cancel()
-            contactPlanner.reset()
             diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
             report("프레임 처리 지연 · 대기")
             return
@@ -174,18 +150,7 @@ class SwingCoordinator(
         if (blocked) {
             cancel()
             strikePolicy.reset()
-            contactPlanner.reset()
             diagnostic("scene_blocked", "camera_or_scene_changed")
-            return
-        }
-        if (contactFirst) {
-            if (hit != null && !hit.isPredicted) {
-                for (point in hit.observations) {
-                    if (point.timeMs >= enabledAt) contactPlanner.observe(
-                        point.timeMs, point.roiX.toDouble(), point.roiY.toDouble(), point.score)
-                }
-            }
-            scheduleContact(now)
             return
         }
         if (hit == null) {
@@ -273,66 +238,13 @@ class SwingCoordinator(
                 if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
                     main.removeCallbacks(fire)
                     scheduledAt = due
-                    main.postDelayed(fire, (due-now).coerceAtLeast(0))
+                    main.postDelayed(fire, (due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
                 }
                 report("예상 스트라이크 · 타격 예약")
             }
         }
     }
 
-    private fun contactTarget(): Double {
-        val top = (height * DetectionRegion.TOP + 99) / 100
-        val bottom = height * DetectionRegion.BOTTOM / 100
-        return (height * targetY - top) * 275.0 / (bottom - top).coerceAtLeast(1)
-    }
-    private fun scheduleContact(now: Long) {
-        val plan = contactPlanner.plan(now, contactTarget(), latency)
-        if (plan == null) { cancelContact(); return }
-        if (plan.dispatchMs <= now) {
-            cancelContact()
-            dispatchContact()
-            return
-        }
-        if (lastContactScheduled != plan.pitchId) {
-            lastContactScheduled = plan.pitchId
-            event("contact_scheduled", "input_delay_ms=${plan.inputDelayMs}", plan.dispatchMs, plan.crossingMs)
-        }
-        if (contactScheduledAt < 0 || kotlin.math.abs(contactScheduledAt-plan.dispatchMs) >= 4) {
-            main.removeCallbacks(contactFire)
-            contactScheduledAt = plan.dispatchMs
-            main.postDelayed(contactFire, (plan.dispatchMs-now).coerceAtLeast(0))
-        }
-        report("공 감지 · 스윙 예약")
-    }
-    private fun dispatchContact() {
-        contactScheduledAt = -1
-        if (!enabled || closed || !contactFirst) return
-        val now = SystemClock.elapsedRealtime()
-        val plan = contactPlanner.plan(now, contactTarget(), latency) ?: return
-        if (plan.dispatchMs > now) { scheduleContact(now); return }
-        if (lastAttemptAt >= 0 && now-lastAttemptAt < 500) return
-        val pkg = prefs.getString("package", null)
-        val service = AutoSwingAccessibilityService.instance
-        if (pkg == null || service == null || service.foregroundPackage != pkg) {
-            setEnabled(false); report("대상 게임 확인 실패"); return
-        }
-        val x = prefs.getFloat("x", 0f) * width
-        val y = prefs.getFloat("y", 0f) * height
-        contactPlanner.markAttempt(plan.pitchId)
-        lastAttemptAt = now
-        cancelContact()
-        val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
-            if (!closed) {
-                event("gesture_$state", "gesture_duration_ms=$duration", plan.dispatchMs, plan.crossingMs)
-                report(if (state == "completed") "터치 전달 완료" else "터치 취소")
-            }
-        }
-        if (accepted) { lastDispatchAt = now; rated = false }
-        event(if (accepted) "contact_dispatch" else "contact_rejected",
-            "frame_age_ms=${now-plan.observedMs}; input_delay_ms=${plan.inputDelayMs}; immediate=${plan.immediateFallback}",
-            plan.dispatchMs, plan.crossingMs)
-        report(if (accepted) "타격 터치 전송 · 공 감지 우선" else "터치 전송 실패")
-    }
     private fun dispatch() {
         scheduledAt = -1
         val d = decision ?: return
@@ -349,7 +261,7 @@ class SwingCoordinator(
         when (SwingDeadline.decide(d, now, latency)) {
             SwingDeadline.Action.WAIT -> {
                 scheduledAt = due
-                main.postDelayed(fire, (due-now).coerceAtLeast(0))
+                main.postDelayed(fire, (due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
                 return
             }
             SwingDeadline.Action.EXPIRED -> {
@@ -372,6 +284,11 @@ class SwingCoordinator(
         lastAttemptPitch = d.pitchId
         lastAttemptAt = now
         cancel()
+        val dispatchStart = SystemClock.elapsedRealtime()
+        if (SwingDeadline.decide(d, dispatchStart, latency) != SwingDeadline.Action.FIRE) {
+            event("expired_at_input", "dispatch_start_ms=$dispatchStart", due, d.crossingMs, dispatchStart-due)
+            return
+        }
         val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
             if (!closed) {
                 event("gesture_$state", "gesture_duration_ms=$duration", due, d.crossingMs)
@@ -380,8 +297,8 @@ class SwingCoordinator(
         }
         if (accepted) { lastDispatchAt = now; rated = false }
         event(if (accepted) "dispatch" else "rejected",
-            "frame_age_ms=${plan.frameAgeMs}; input_delay_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
-            due, d.crossingMs, now-due)
+            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
+            due, d.crossingMs, dispatchStart-due)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }
     fun close(save: (File) -> Unit) {

@@ -34,6 +34,7 @@ public final class ForestBallDetector {
     private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final GameGuessHitDetector guessDetector=new GameGuessHitDetector();
     private final BallRingRadius ringRadius=new BallRingRadius();
+    private final BallStreak streak=new BallStreak();
     private final Mat scaled=new Mat(),image=new Mat(),gray=new Mat(),fl=new Mat(),base=new Mat(),blur=new Mat(),
         diff=new Mat(),dog=new Mat(),motion=new Mat(),motionRank=new Mat(),dilated=new Mat(),
         kernel=Mat.ones(3,3,CvType.CV_8U),hsv=new Mat(),
@@ -62,10 +63,12 @@ public final class ForestBallDetector {
         public final float x,y,radius;
         public final double score;
         public final long releaseId;
+        public final BallStreak.Shape shape;
         public final long[] observedTimes;
         public final float[] observedX,observedY;
         public final double[] observedScores;
-        Detection(float x,float y,float radius,long releaseId,List<BallTrackletSelector.Observation> points) {
+        Detection(float x,float y,float radius,long releaseId,List<BallTrackletSelector.Observation> points,BallStreak.Shape shape) {
+            this.shape=shape;
             BallTrackletSelector.Observation p=points.get(points.size()-1);
             this.x=x;this.y=y;this.radius=radius;this.score=p.score;this.releaseId=releaseId;
             int n=points.size();
@@ -223,7 +226,7 @@ public final class ForestBallDetector {
         float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
         return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,
-            radius,release!=null?release.id:0,points);
+            radius,release!=null?release.id:0,points,release!=null?streak.measure(pixels,W,H,hit.x,hit.y):null);
     }
     public void reset(){history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}

@@ -22,18 +22,20 @@ public final class StrikeDecisionPolicy {
         if (cue != null && cue.valid(now) && cue.matches(f)) {
             if (cueFirst != cue.firstMs) {
                 // Once a ball cue is associated, never reverse it within this pitch.
-                if (latchedCue != PitchForecastModel.Call.BALL) {
+                if (latchedCue != PitchForecastModel.Call.BALL || !confirmed) {
                     cueFirst = cue.firstMs; latchedCue = cue.call; confirmed = false;
                 }
             }
             if (cueFirst == cue.firstMs && latchedCue == cue.call) {
-                if (cue.call == PitchForecastModel.Call.BALL) {
-                    latchedCue = PitchForecastModel.Call.BALL;
-                    confirmed = true;
-                } else if (cue.lastMs - cue.firstMs >= 8) confirmed = true;
+                if (cue.lastMs - cue.firstMs >= 16) confirmed = true;
+                // A single green frame blocks the current dispatch, but only
+                // a sustained cue is retained after it disappears.
             }
         }
-        if (latchedCue == PitchForecastModel.Call.BALL) return PitchForecastModel.Call.BALL;
+        if (latchedCue == PitchForecastModel.Call.BALL &&
+                (confirmed || (cue!=null && cue.valid(now) && cue.matches(f) &&
+                 cue.call==PitchForecastModel.Call.BALL)))
+            return PitchForecastModel.Call.BALL;
         if (f.call == PitchForecastModel.Call.BALL) return PitchForecastModel.Call.BALL;
         if (calibration != null && calibration.applies(f)) {
             if (!calibration.accepts(f)) return PitchForecastModel.Call.UNCERTAIN;
