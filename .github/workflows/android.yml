@@ -70,6 +70,11 @@ jobs:
           mkdir -p /tmp/release-tests
           javac -d /tmp/release-tests app/src/main/java/com/example/linetracker/{BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker,PitchForecastModel,SwingDeadline}.java tools/ReleaseTimingTest.java
           java -cp /tmp/release-tests com.example.linetracker.ReleaseTimingTest
+      - name: Test contact-first swing timing
+        run: |
+          mkdir -p /tmp/contact-tests
+          javac -d /tmp/contact-tests app/src/main/java/com/example/linetracker/ContactSwingPlanner.java tools/ContactSwingPlannerTest.java
+          java -cp /tmp/contact-tests com.example.linetracker.ContactSwingPlannerTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |
