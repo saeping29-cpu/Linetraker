@@ -18,7 +18,8 @@ data class BallDetectionResult(
     val predictedImpactX: Float, val predictedImpactY: Float,
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false, val confidence: Double = 0.0,
     val observations: List<ObservedBall> = emptyList(),
-    val forecast: PitchForecastModel.Forecast? = null
+    val forecast: PitchForecastModel.Forecast? = null,
+    val guess: GameGuessHitDetector.Reading? = null
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -32,6 +33,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private val pitchForecast = PitchForecastModel()
     val isForestActive: Boolean get() = forest != null && !forestFailed
     val trajectoryBlocked: Boolean get() = forestFailed || (forest?.isTrajectoryBlocked() ?: true)
+    fun guessReading(now: Long): GameGuessHitDetector.Reading? = forest?.guessReading(now)
     val roiRatio = DetectionRegion.bounds()
     // The learned detector uses only a confirmed game outline for forecasts.
     @Volatile var detectedStrikeZone: RectF? = null
@@ -112,7 +114,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     impactX, impactY, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
-                    }, forecast)
+                    }, forecast, detector.guessReading(timestampMs))
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)
