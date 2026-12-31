@@ -104,7 +104,7 @@ class AutoResultCollector(private val context: Context) {
                     }
                     if(sampleCount<30){pending?.getJSONArray("samples")?.put(row);sampleCount++}
                     if(f.rawStrikeProbability.isFinite() && f.etaMs in 65.0..95.0 && pending?.has("calibration")!=true){
-                        pending?.put("calibration",JSONObject().if(f.rawStrikeProbability.isFinite())put("raw_probability",f.rawStrikeProbability).put("eta_ms",f.etaMs))
+                        pending?.put("calibration",JSONObject().put("raw_probability",f.rawStrikeProbability).put("eta_ms",f.etaMs))
                     }
                 }
                 val label=gate.update(templates.match(bytes),now)
