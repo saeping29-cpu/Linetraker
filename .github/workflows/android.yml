@@ -53,28 +53,36 @@ jobs:
       - name: Test crash regression and ball ring
         run: |
           mkdir -p /tmp/ring-tests
-          javac -d /tmp/ring-tests app/src/main/java/com/example/linetracker/{DetectionDisplay,BallRingRadius,FrameInputLayout,PitchForecastModel}.java tools/CrashAndRingTest.java
+          javac -d /tmp/ring-tests app/src/main/java/com/example/linetracker/{DetectionDisplay,BallRingRadius,FrameInputLayout,PitchForecastModel}.java app/src/main/java/com/example/linetracker/RobustLineFit.java tools/CrashAndRingTest.java
           java -cp /tmp/ring-tests com.example.linetracker.CrashAndRingTest
       - name: Test pitch forecast and swing deadlines
         run: |
           mkdir -p /tmp/pitch-tests
-          javac -d /tmp/pitch-tests app/src/main/java/com/example/linetracker/{PitchForecastModel,SwingDeadline,DetectionDisplay}.java tools/PitchForecastModelTest.java
+          javac -d /tmp/pitch-tests app/src/main/java/com/example/linetracker/{PitchForecastModel,SwingDeadline,DetectionDisplay}.java app/src/main/java/com/example/linetracker/RobustLineFit.java tools/PitchForecastModelTest.java
           java -cp /tmp/pitch-tests com.example.linetracker.PitchForecastModelTest
       - name: Test game guess-hit color detection
         run: |
           mkdir -p /tmp/guess-tests
-          javac -d /tmp/guess-tests app/src/main/java/com/example/linetracker/{GameGuessHitDetector,GameStrikeZoneDetector,PitchForecastModel}.java tools/GameGuessHitDetectorTest.java
+          javac -d /tmp/guess-tests app/src/main/java/com/example/linetracker/{GameGuessHitDetector,GameStrikeZoneDetector,PitchForecastModel}.java app/src/main/java/com/example/linetracker/RobustLineFit.java tools/GameGuessHitDetectorTest.java
           java -cp /tmp/guess-tests com.example.linetracker.GameGuessHitDetectorTest
       - name: Test release tracking and timing
         run: |
           mkdir -p /tmp/release-tests
-          javac -d /tmp/release-tests app/src/main/java/com/example/linetracker/{BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker,PitchForecastModel,SwingDeadline}.java tools/ReleaseTimingTest.java
+          javac -d /tmp/release-tests app/src/main/java/com/example/linetracker/{BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker,PitchForecastModel,SwingDeadline}.java app/src/main/java/com/example/linetracker/RobustLineFit.java tools/ReleaseTimingTest.java
           java -cp /tmp/release-tests com.example.linetracker.ReleaseTimingTest
       - name: Test contact-first swing timing
         run: |
           mkdir -p /tmp/contact-tests
           javac -d /tmp/contact-tests app/src/main/java/com/example/linetracker/ContactSwingPlanner.java tools/ContactSwingPlannerTest.java
           java -cp /tmp/contact-tests com.example.linetracker.ContactSwingPlannerTest
+      - name: Test strike policy and robust timing
+        run: |
+          mkdir -p /tmp/strike-tests
+          J=app/src/main/java/com/example/linetracker
+          javac -d /tmp/strike-tests "$J"/{PitchForecastModel,RobustLineFit,StrikeDecisionPolicy,ProbabilityCalibration,GameGuessHitDetector,GameStrikeZoneDetector}.java tools/{StrikeDecisionPolicyTest,RobustLineFitTest,ProbabilityCalibrationTest}.java
+          for test in StrikeDecisionPolicyTest RobustLineFitTest ProbabilityCalibrationTest; do
+            java -cp /tmp/strike-tests com.example.linetracker.$test
+          done
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |

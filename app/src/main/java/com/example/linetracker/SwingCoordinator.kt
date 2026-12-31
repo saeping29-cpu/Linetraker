@@ -22,7 +22,12 @@ class SwingCoordinator(
     private val eventFile = File(context.cacheDir, "SwingTiming_${System.currentTimeMillis()}.jsonl")
     private val writer = eventFile.bufferedWriter()
     private val contactPlanner = ContactSwingPlanner()
-    private var contactFirst = true
+    private var contactFirst = false
+    private val strikePolicy = StrikeDecisionPolicy(try {
+        context.assets.open("strike_calibration.properties").use { ProbabilityCalibration.load(it) }
+    } catch (_: Exception) { null })
+    private var lastCalibrationSamplePitch = -1L
+    private var rawDecision: PitchForecastModel.Forecast? = null
     private var contactScheduledAt = -1L
     private var lastContactScheduled = -1L
     private val contactFire = Runnable { dispatchContact() }
@@ -33,7 +38,6 @@ class SwingCoordinator(
     private var latency = 70L
     private var decision: PitchForecastModel.Forecast? = null
     private var latestGuess: GameGuessHitDetector.Reading? = null
-    private var guessFirstMs = -1L
     private var loggedGuessFirst = -1L
     private var loggedGuessCall: PitchForecastModel.Call? = null
     private var scheduledAt = -1L
@@ -86,6 +90,7 @@ class SwingCoordinator(
     fun setContactFirst(value: Boolean) {
         if (contactFirst == value) return
         contactFirst = value
+        strikePolicy.reset()
         cancel()
         contactPlanner.reset()
         if (enabled) {
@@ -97,6 +102,7 @@ class SwingCoordinator(
         cancel()
         contactPlanner.reset()
         enabled = false
+        strikePolicy.reset()
         if (!value) {
             report("자동 타격 꺼짐")
             return false
@@ -137,7 +143,7 @@ class SwingCoordinator(
         main.removeCallbacks(fire)
         scheduledAt = -1
         decision = null
-        guessFirstMs = -1
+        rawDecision = null
     }
     fun onFrame(t: Long, hit: BallDetectionResult?, blocked: Boolean, guess: GameGuessHitDetector.Reading?) {
         if (!enabled || t < enabledAt || closed) return
@@ -151,8 +157,9 @@ class SwingCoordinator(
             event(if (observedGuess.call == PitchForecastModel.Call.STRIKE) "guess_hit_strike" else "guess_hit_ball",
                 "mark_first_elapsed_ms=${observedGuess.firstMs}")
         }
-        if (guessFirstMs >= 0 && (latestGuess?.firstMs != guessFirstMs ||
-                latestGuess?.call != PitchForecastModel.Call.STRIKE)) cancel()
+        val pendingRaw = rawDecision
+        if (pendingRaw != null &&
+            strikePolicy.evaluate(pendingRaw, latestGuess, now) != PitchForecastModel.Call.STRIKE) cancel()
         if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
             cancel()
             contactPlanner.reset()
@@ -166,6 +173,7 @@ class SwingCoordinator(
         }
         if (blocked) {
             cancel()
+            strikePolicy.reset()
             contactPlanner.reset()
             diagnostic("scene_blocked", "camera_or_scene_changed")
             return
@@ -178,12 +186,6 @@ class SwingCoordinator(
                 }
             }
             scheduleContact(now)
-            return
-        }
-        val guessApplies = hit?.forecast?.let { latestGuess?.matches(it) } ?: true
-        if (latestGuess?.call == PitchForecastModel.Call.BALL && guessApplies) {
-            cancel()
-            report("게스히팅 · 볼 · 타격 안 함")
             return
         }
         if (hit == null) {
@@ -203,8 +205,13 @@ class SwingCoordinator(
         }
         if (hit.isPredicted) { cancel(); return }
         val raw = hit.forecast
-        val confirmedGuess = latestGuess?.takeIf { it.matches(raw) }
-        val d = if (confirmedGuess != null && raw != null) raw.withCall(confirmedGuess.call) else raw
+        if (raw != null && !raw.crossed && raw.etaMs in 65.0..95.0 &&
+            raw.pitchId != lastCalibrationSamplePitch && raw.rawStrikeProbability.isFinite()) {
+            lastCalibrationSamplePitch = raw.pitchId
+            event("calibration_sample", "pitch_id=${raw.pitchId} raw_probability=${raw.rawStrikeProbability} eta_ms=${raw.etaMs}")
+        }
+        val call = strikePolicy.evaluate(raw, latestGuess, now)
+        val d = raw?.withCall(call)
         // Predictions are computed on the vision thread from every measured frame.
         if (d == null || d.firstMs < enabledAt || kotlin.math.abs(hit.predictedImpactY / height - targetY) > .002f) {
             cancel()
@@ -252,13 +259,13 @@ class SwingCoordinator(
                 main.removeCallbacks(fire)
                 scheduledAt = -1
                 decision = d
-                guessFirstMs = confirmedGuess?.firstMs ?: -1
+                rawDecision = raw
                 dispatch()
                 return
             }
             SwingDeadline.Action.WAIT -> {
                 decision = d
-                guessFirstMs = confirmedGuess?.firstMs ?: -1
+                rawDecision = raw
                 if (lastScheduledPitch != d.pitchId) {
                     lastScheduledPitch = d.pitchId
                     event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${plan.inputDelayMs}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
@@ -330,10 +337,8 @@ class SwingCoordinator(
         scheduledAt = -1
         val d = decision ?: return
         val now = SystemClock.elapsedRealtime()
-        if (guessFirstMs >= 0 && (latestGuess?.firstMs != guessFirstMs ||
-                latestGuess?.call != PitchForecastModel.Call.STRIKE ||
-                latestGuess?.valid(now) != true || latestGuess?.matches(d) != true)) {
-            cancel(); report("게스히팅 표시 만료 · 타격 대기"); return
+        if (strikePolicy.evaluate(rawDecision, latestGuess, now) != PitchForecastModel.Call.STRIKE) {
+            cancel(); report("스트라이크 근거 변경 · 타격 취소"); return
         }
         if (!enabled || closed || d.pitchId == lastAttemptPitch ||
             (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {

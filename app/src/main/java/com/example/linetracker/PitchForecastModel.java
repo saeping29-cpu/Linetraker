@@ -21,13 +21,29 @@ public final class PitchForecastModel {
     }
     public static final class Forecast {
         public final long pitchId, firstMs, observedAtMs, crossingMs;
-        public final double targetY,crossingX,xUncertainty,etaMs,residual,velocityY,accelerationY;
+        public final double targetY,crossingX,xUncertainty,etaMs,residual,velocityY,accelerationY,rawStrikeProbability;
         public final int samples;
         public final Call call;
-        public final boolean crossed;
+        public final boolean crossed, centerInZone;
         Forecast(long pitchId,long firstMs,long observedAtMs,long crossingMs,double targetY,
                  double crossingX,double xUncertainty,double etaMs,double residual,
                  double velocityY,double accelerationY,int samples,Call call,boolean crossed) {
+            this(pitchId,firstMs,observedAtMs,crossingMs,targetY,crossingX,xUncertainty,
+                etaMs,residual,velocityY,accelerationY,samples,call,crossed,call==Call.STRIKE);
+        }
+        Forecast(long pitchId,long firstMs,long observedAtMs,long crossingMs,double targetY,
+                 double crossingX,double xUncertainty,double etaMs,double residual,
+                 double velocityY,double accelerationY,int samples,Call call,boolean crossed,
+                 boolean centerInZone) {
+            this(pitchId,firstMs,observedAtMs,crossingMs,targetY,crossingX,xUncertainty,
+                etaMs,residual,velocityY,accelerationY,samples,call,crossed,centerInZone,Double.NaN);
+        }
+        Forecast(long pitchId,long firstMs,long observedAtMs,long crossingMs,double targetY,
+                 double crossingX,double xUncertainty,double etaMs,double residual,
+                 double velocityY,double accelerationY,int samples,Call call,boolean crossed,
+                 boolean centerInZone,double rawStrikeProbability) {
+            this.rawStrikeProbability=rawStrikeProbability;
+            this.centerInZone=centerInZone;
             this.pitchId=pitchId;this.firstMs=firstMs;this.observedAtMs=observedAtMs;
             this.crossingMs=crossingMs;this.targetY=targetY;this.crossingX=crossingX;
             this.xUncertainty=xUncertainty;this.etaMs=etaMs;this.residual=residual;
@@ -37,7 +53,7 @@ public final class PitchForecastModel {
         /** Keep the measured timing and replace only the ball/strike call. */
         public Forecast withCall(Call override) {
             return new Forecast(pitchId,firstMs,observedAtMs,crossingMs,targetY,
-                crossingX,xUncertainty,etaMs,residual,velocityY,accelerationY,samples,override,crossed);
+                crossingX,xUncertainty,etaMs,residual,velocityY,accelerationY,samples,override,crossed,centerInZone,rawStrikeProbability);
         }
     }
     private final MotionFilter motionFilter=new MotionFilter();
@@ -220,8 +236,12 @@ public final class PitchForecastModel {
     private static VerticalFit verticalFit(double[] u,double[] y,double[] base,int degree) {
         int n=u.length;
         double[] weights=Arrays.copyOf(base,n),errors=new double[n],b=null;
+        if(degree==1) {
+            b=RobustLineFit.fit(u,y,base);
+            if(b==null)return null;
+        }
         for(int iteration=0;iteration<3;iteration++){
-            b=polynomial(u,y,weights,degree,-1);
+            if(iteration>0 || b==null)b=polynomial(u,y,weights,degree,-1);
             if(b==null)return null;
             for(int i=0;i<n;i++)errors[i]=Math.abs(y[i]-evaluate(b,u[i]));
             double scale=Math.max(1.5,1.4826*median(errors,n));
@@ -460,7 +480,10 @@ public final class PitchForecastModel {
             }
         }
         return new Forecast(pitchId,first.t,t,t+Math.round(eta),targetY,lateral.x,lateral.uncertainty,eta,err,
-            v/100,q/5000,a.size(),classify(lateral.x,lateral.uncertainty,left,right),false);
+            v/100,q/5000,a.size(),classify(lateral.x,lateral.uncertainty,left,right),false,
+            lateral.x>=left && lateral.x<=right,
+            clamp(normalCdf((right-lateral.x)/lateral.uncertainty) -
+                  normalCdf((left-lateral.x)/lateral.uncertainty),0,1));
     }
 }
 
