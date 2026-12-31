@@ -34,6 +34,11 @@ public final class PitchForecastModel {
             this.velocityY=velocityY;this.accelerationY=accelerationY;this.samples=samples;
             this.call=call;this.crossed=crossed;
         }
+        /** Keep the measured timing and replace only the ball/strike call. */
+        public Forecast withCall(Call override) {
+            return new Forecast(pitchId,firstMs,observedAtMs,crossingMs,targetY,
+                crossingX,xUncertainty,etaMs,residual,velocityY,accelerationY,samples,override,crossed);
+        }
     }
     private final MotionFilter motionFilter=new MotionFilter();
 
