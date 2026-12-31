@@ -60,7 +60,18 @@ public final class ForestBallDetector {
     public static final class Detection {
         public final float x, y;
         public final double score;
-        Detection(float x, float y, double score) { this.x=x; this.y=y; this.score=score; }
+        public final long[] observedTimes;
+        public final float[] observedX, observedY;
+        public final double[] observedScores;
+        Detection(float x, float y, double score, java.util.List<BallTrackletSelector.Observation> points) {
+            this.x=x; this.y=y; this.score=score;
+            int n=points.size();
+            observedTimes=new long[n]; observedX=new float[n]; observedY=new float[n]; observedScores=new double[n];
+            for(int i=0;i<n;i++) {
+                BallTrackletSelector.Observation p=points.get(i);
+                observedTimes[i]=p.time; observedX[i]=p.x; observedY[i]=p.y; observedScores[i]=p.score;
+            }
+        }
     }
     private static final class Candidate {
         final int x, y;
@@ -245,7 +256,7 @@ public final class ForestBallDetector {
         history.append(image,now);
         return hit==null ? null :
             new Detection(left+hit.x*(right-left)/(float)RW,
-                          top+hit.y*(bottom-top)/(float)RH,hit.score);
+                          top+hit.y*(bottom-top)/(float)RH,hit.score,selector.observations());
     }
     public void reset() {
         history.clear();
