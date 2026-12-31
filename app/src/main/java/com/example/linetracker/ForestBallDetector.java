@@ -61,7 +61,7 @@ public final class ForestBallDetector {
     }
     public ForestBallDetector(Context context,Handler handler) throws IOException {
         history=new RegionFrameHistory(handler);
-        model=new BallForest(new GZIPInputStream(context.getAssets().open("ball_frame_v6.bin.gz")));
+        model=new BallForest(new GZIPInputStream(context.getAssets().open("ball_frame_v6.dat")));
         if(model.featureCount!=BallFrameFeatures.N) throw new IOException("Unexpected v6 feature count");
         try(InputStream in=context.getAssets().open("ball_scene_v6.bin")) {
             int offset=0;

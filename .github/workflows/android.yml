@@ -39,8 +39,19 @@ jobs:
         run: |
           mkdir -p /tmp/frame-tests
           javac -d /tmp/frame-tests app/src/main/java/com/example/linetracker/{BallForest,BallFrameFeatures,BallTrackletSelector,FrameBallSelector}.java tools/FrameModelTest.java
-          java -cp /tmp/frame-tests com.example.linetracker.FrameModelTest app/src/main/assets/ball_frame_v6.bin.gz
+          java -cp /tmp/frame-tests com.example.linetracker.FrameModelTest app/src/main/assets/ball_frame_v6.dat
       - run: gradle :app:assembleDebug --stacktrace
+      - name: Verify packaged model assets
+        run: |
+          python - <<'PYTHON'
+          import gzip, glob, struct, zipfile
+          apk=glob.glob("app/build/outputs/apk/debug/*.apk")[0]
+          with zipfile.ZipFile(apk) as z:
+              raw=gzip.decompress(z.read("assets/ball_frame_v6.dat"))
+              assert raw[:4]==b"LBF1" and struct.unpack(">ii",raw[4:12])==(88,427)
+              assert len(z.read("assets/ball_scene_v6.bin"))==24*8*12*3
+          print("Packaged model assets verified")
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: LineTracker-debug

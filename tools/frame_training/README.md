@@ -8,7 +8,7 @@ Use Python 3, OpenCV, NumPy and scikit-learn. Provide the two original video fil
     python tools/frame_training/probe.py crop
     python tools/frame_training/train.py
     python tools/frame_training/train2.py
-    python tools/frame_training/export.py "$LT_WORK_DIR/model2.pkl" app/src/main/assets/ball_frame_v6.bin.gz
+    python tools/frame_training/export.py "$LT_WORK_DIR/model2.pkl" app/src/main/assets/ball_frame_v6.dat
 
 The training scripts split by time before training (land <62 s, crop <47 s). The remaining periods are development evaluation videos, including threshold selection. The original label coordinates can be imprecise. Do not interpret these results as a device-level accuracy guarantee. Run on independent recordings with verified ball coordinates for a final accuracy estimate.
     python tools/frame_training/camera_reference.py app/src/main/assets/ball_scene_v6.bin
