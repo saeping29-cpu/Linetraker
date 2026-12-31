@@ -19,7 +19,9 @@ data class BallDetectionResult(
     val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false, val confidence: Double = 0.0,
     val observations: List<ObservedBall> = emptyList(),
     val forecast: PitchForecastModel.Forecast? = null,
-    val guess: GameGuessHitDetector.Reading? = null
+    val guess: GameGuessHitDetector.Reading? = null,
+    val early: PitchForecastModel.Preview? = null,
+    val releaseTracked: Boolean = false
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -31,6 +33,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var forestFailed = false
     private var consecutiveForestErrors = 0
     private val pitchForecast = PitchForecastModel()
+    private var activeReleaseId = -1L
     val isForestActive: Boolean get() = forest != null && !forestFailed
     val trajectoryBlocked: Boolean get() = forestFailed || (forest?.isTrajectoryBlocked() ?: true)
     fun guessReading(now: Long): GameGuessHitDetector.Reading? = forest?.guessReading(now)
@@ -95,17 +98,31 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         ((top + it.bottom * rh / 275.0) / screenHeight).toFloat())
                 }
                 if (hit == null) {
-                    if (detector.isTrajectoryBlocked() || zone == null) pitchForecast.reset()
-                    else pitchForecast.missing(timestampMs)
+                    if (detector.isTrajectoryBlocked() || zone == null) {
+                        pitchForecast.reset()
+                        activeReleaseId = -1
+                    } else pitchForecast.missing(timestampMs)
                     return null
                 }
                 val line = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
-                val forecast = if (zone != null && line >= zone.top && line <= zone.bottom) {
-                    pitchForecast.observe(timestampMs, hit.observedX[0].toDouble(),
-                        hit.observedY[0].toDouble(), hit.score, zone.left.toDouble(), zone.right.toDouble(), line)
+                if (hit.releaseId != activeReleaseId) {
+                    pitchForecast.reset()
+                    activeReleaseId = hit.releaseId
+                }
+                var forecast: PitchForecastModel.Forecast? = null
+                var early: PitchForecastModel.Preview? = null
+                if (zone != null && line >= zone.top && line <= zone.bottom) {
+                    // Seed with the measured release track once acquired. Repeated timestamps
+                    // are ignored by the model, so each measured frame is used only once.
+                    for (i in hit.observedTimes.indices) {
+                        forecast = pitchForecast.observe(hit.observedTimes[i], hit.observedX[i].toDouble(),
+                            hit.observedY[i].toDouble(), hit.observedScores[i],
+                            zone.left.toDouble(), zone.right.toDouble(), line)
+                    }
+                    early = pitchForecast.preview(timestampMs, zone.left.toDouble(), zone.right.toDouble(), line)
                 } else {
                     pitchForecast.reset()
-                    null
+                    activeReleaseId = -1
                 }
                 val impactX = forecast?.let { (left + it.crossingX * rw / 152.0).toFloat() } ?: hit.x
                 val impactY = forecast?.let { (top + it.targetY * rh / 275.0).toFloat() } ?: hit.y
@@ -114,7 +131,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     impactX, impactY, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
-                    }, forecast, detector.guessReading(timestampMs))
+                    }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0)
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)
