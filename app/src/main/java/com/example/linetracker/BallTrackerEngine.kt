@@ -24,9 +24,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     context: Context? = null, historyHandler: Handler? = null) {
     private var forest: ForestBallDetector? = if (context != null && historyHandler != null && screenWidth > screenHeight) {
         try { ForestBallDetector(context, historyHandler) }
-        catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); null }
+        catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); CrashDiagnostics.recoverable("forest_init", e); null }
     } else null
     private var forestFailed = false
+    private var consecutiveForestErrors = 0
     val isForestActive: Boolean get() = forest != null
     val roiRatio = DetectionRegion.bounds()
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
@@ -66,6 +67,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         if (detector != null) {
             try {
                 val hit = detector.detect(rgbaFrame, screenWidth, screenHeight, timestampMs)
+                consecutiveForestErrors = 0
                 candidateCount = detector.candidateCount()
                 sceneChanging = false
                 if (hit == null) return null
@@ -74,15 +76,21 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     hit.y >= screenHeight * strikeZoneRatio.top &&
                     hit.y <= screenHeight * strikeZoneRatio.bottom
                 // Keep the displayed location observed. Timing is handled separately.
-                return BallDetectionResult(hit.x, hit.y, 4f * screenWidth / 960f,
+                return BallDetectionResult(hit.x, hit.y, hit.radius,
                     inside, hit.x, hit.y, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
                     })
             } catch (e: Exception) {
-                Log.e("LineTracker", "Forest inference failed; restart tracking to retry", e)
-                detector.reset()
-                forestFailed = true
+                Log.e("LineTracker", "Forest inference failed", e)
+                CrashDiagnostics.recoverable("forest_inference", e)
+                consecutiveForestErrors++
+                try { detector.reset() }
+                catch (resetError: Exception) {
+                    CrashDiagnostics.recoverable("forest_reset", resetError)
+                    forestFailed = true
+                }
+                if (consecutiveForestErrors >= 3) forestFailed = true
                 candidateCount = 0
                 return null
             }
@@ -287,6 +295,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
 
     fun reset() {
         forest?.reset()
+        forestFailed = false
+        consecutiveForestErrors = 0
         tracks.clear()
         locked = null
         previous?.release()
