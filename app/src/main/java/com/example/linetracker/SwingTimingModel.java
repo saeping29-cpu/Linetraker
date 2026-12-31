@@ -35,8 +35,11 @@ public final class SwingTimingModel {
         public long rate(long current,int feedback){
             int sign=Integer.signum(feedback);
             if(sign==0){reset();return current;}
+            boolean reversal=direction!=0 && sign!=direction;
             run=sign==direction?Math.min(3,run+1):1; direction=sign;
-            return Math.max(0,Math.min(150,current+sign*(run==1?5:run==2?8:10)));
+            // Reduce oscillation when consecutive ratings disagree.
+            int step=reversal?3:(run==1?5:run==2?8:10);
+            return Math.max(0,Math.min(150,current+sign*step));
         }
         public void reset(){direction=run=0;}
     }

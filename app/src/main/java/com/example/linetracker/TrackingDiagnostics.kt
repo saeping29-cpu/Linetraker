@@ -27,6 +27,7 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 result?.streak?.let { shape ->
                     put("streak_length_roi_px", shape.length)
                     put("streak_width_roi_px", shape.width)
+                    if (shape.diameter.isFinite()) put("ball_diameter_roi_px", shape.diameter)
                     put("streak_axis_x", shape.axisX)
                     put("streak_axis_y", shape.axisY)
                 }

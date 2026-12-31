@@ -35,6 +35,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var consecutiveForestErrors = 0
     private val pitchForecast = PitchForecastModel()
     private var activeReleaseId = -1L
+    private var cachedPreview: PitchForecastModel.Preview? = null
+    private var previewAt = -1L
     val isForestActive: Boolean get() = forest != null && !forestFailed
     val trajectoryBlocked: Boolean get() = forestFailed || (forest?.isTrajectoryBlocked() ?: true)
     fun guessReading(now: Long): GameGuessHitDetector.Reading? = forest?.guessReading(now)
@@ -109,6 +111,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 if (hit.releaseId != activeReleaseId) {
                     pitchForecast.reset()
                     activeReleaseId = hit.releaseId
+                    cachedPreview = null
+                    previewAt = -1L
                 }
                 var forecast: PitchForecastModel.Forecast? = null
                 var early: PitchForecastModel.Preview? = null
@@ -116,12 +120,24 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     // Seed with the measured release track once acquired. Repeated timestamps
                     // are ignored by the model, so each measured frame is used only once.
                     for (i in hit.observedTimes.indices) {
+                        if (hit.observedTimes[i] <= pitchForecast.latestObservedMs()) continue
                         forecast = pitchForecast.observe(hit.observedTimes[i], hit.observedX[i].toDouble(),
                             hit.observedY[i].toDouble(), hit.observedScores[i],
                             zone.left.toDouble(), zone.right.toDouble(), line,
                             if (i == hit.observedTimes.lastIndex) hit.shape else null)
                     }
-                    early = pitchForecast.preview(timestampMs, zone.left.toDouble(), zone.right.toDouble(), line)
+                    if (forecast == null && hit.releaseId > 0) {
+                        forecast = pitchForecast.earlyFallback(hit.observedTimes.last(),
+                            zone.left.toDouble(), zone.right.toDouble(), line)
+                    }
+                    // The advisory text does not drive input. Refresh it at most
+                    // every 40 ms while keeping the full forecast per frame.
+                    if (previewAt < 0 || timestampMs - previewAt >= 40) {
+                        cachedPreview = pitchForecast.preview(timestampMs, zone.left.toDouble(), zone.right.toDouble(), line)
+                        previewAt = timestampMs
+                    }
+                    early = cachedPreview?.takeIf { timestampMs >= it.observedAtMs &&
+                        timestampMs - it.observedAtMs <= 40 }
                 } else {
                     pitchForecast.reset()
                     activeReleaseId = -1

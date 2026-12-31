@@ -36,7 +36,7 @@ public final class ApproachTiming {
         for(int j=0;j<k;j++){
             int i=index[k-1-j];
             BallStreak.Shape sh=shapes[i];
-            d[j]=sh.width;h[j]=y[i];u[j]=t[i]-t[n-1];inv[j]=1/d[j];
+            d[j]=sh.diameter;h[j]=y[i];u[j]=t[i]-t[n-1];inv[j]=1/d[j];
             if(j>0 && (d[j]<d[j-1]*.85||h[j]<=h[j-1]))return Double.NaN;
         }
         double growth=d[k-1]-d[0],travel=h[k-1]-h[0];

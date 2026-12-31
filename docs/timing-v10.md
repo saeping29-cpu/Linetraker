@@ -1,0 +1,6 @@
+# v10 timing experiments
+- Early fallback: only measured points from a confirmed release, with a held-out newest point check, restricted extrapolation and extra lateral uncertainty. Normal strike policy and deadline still apply.
+- Diameter: half-maximum width across the streak at three positions, with disagreement rejection. The older moment width remains available for orientation.
+- Processing: cache immutable path scores, reject impossible path extensions before hypot, avoid replaying already processed timestamps, refresh advisory preview at most every 40 ms.
+- Feedback: reduce the adjustment to 3 ms when the user reverses the previous rating direction. Consecutive ratings in the same direction retain 5/8/10 ms steps.
+- Real-device end-to-end speed, successful game hits and true ball/strike labels require device measurements. Offline video comparison uses the same recorded coordinates and fixed confidence 0.75. Video frames are matched within 2 ms, using grayscale resized to 152x275. The reference is a linear interpolation of measured crossing coordinates, not a game hit label. VideoTimingEval accepts TSV rows: index, time_ms, x, y, scene_cut (0/1), target_y, grayscale_file (optional). The image file contains 152*275 unsigned bytes.

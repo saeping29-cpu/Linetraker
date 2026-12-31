@@ -149,6 +149,7 @@ public final class PitchForecastModel {
             return new Lateral(cx,uncertainty);
         }
     }
+    public long latestObservedMs(){return lastSeen;}
     public void reset(){points.clear();lastSeen=-1;observedCrossing=null;motionFilter.reset();}
     public void missing(long now){
         if(lastSeen>=0 && now-lastSeen>MAX_GAP){points.clear();observedCrossing=null;motionFilter.reset();}
@@ -383,6 +384,40 @@ public final class PitchForecastModel {
         double probability=clamp(normalCdf((right-cx)/sigma)-normalCdf((left-cx)/sigma),0,1);
         if(!Double.isFinite(cx) || !Double.isFinite(probability))return null;
         return new Preview(now,now+Math.round(eta),cx,sigma,probability,points.size());
+    }
+    /** Conservative early fallback using only measured samples of the current release.
+     * It is called only if the full fit has not produced a forecast. */
+    public Forecast earlyFallback(long now,double left,double right,double target) {
+        if(now!=lastSeen || points.size()<3 || observedCrossing!=null ||
+           !Double.isFinite(left)||!Double.isFinite(right)||left>=right||!Double.isFinite(target))return null;
+        ArrayList<Point> p=new ArrayList<>(points);
+        int n=p.size();
+        Point first=p.get(0),last=p.get(n-1);
+        double span=now-first.t,travel=last.y-first.y,remaining=target-last.y;
+        if(span<25||span>160||travel<10||last.score<.40||remaining<=0||remaining>travel*1.5)return null;
+        double[] t=new double[n],ys=new double[n],w=new double[n];
+        for(int i=0;i<n;i++){
+            Point q=p.get(i);t[i]=(q.t-now)/100.0;ys[i]=q.y;
+            w[i]=clamp(q.score,.2,1);
+            if(i>0 && (q.y<=p.get(i-1).y || q.t-p.get(i-1).t<8))return null;
+        }
+        VerticalFit fit=verticalFit(t,ys,w,1);
+        if(fit==null||fit.b[1]<12||fit.b[1]>300)return null;
+        double residual=Math.sqrt(fit.loss),pos=fit.b[0],v=fit.b[1];
+        if(residual>Math.min(3,travel*.08)||Math.abs(pos-last.y)>3)return null;
+        // Verify the newest sample against the earlier samples.
+        double[] prior=polynomial(t,ys,w,1,n-1);
+        if(prior==null||Math.abs(evaluate(prior,0)-last.y)>Math.max(2.5,travel*.12))return null;
+        double eta=100*(target-pos)/v;
+        if(!Double.isFinite(eta)||eta<5||eta>160)return null;
+        Lateral side=lateral(p,target,travel,now);
+        if(side==null)return null;
+        // Early extrapolation carries extra uncertainty at the plate.
+        double uncertainty=clamp(side.uncertainty+remaining*.08+residual,3,60);
+        Call call=classify(side.x,uncertainty,left,right);
+        return new Forecast(pitchId,first.t,now,now+Math.round(eta),target,side.x,
+            uncertainty,eta,residual,v/100,0,n,call,false,side.x>=left&&side.x<=right,
+            clamp(normalCdf((right-side.x)/uncertainty)-normalCdf((left-side.x)/uncertainty),0,1));
     }
     public Forecast observe(long t,double x,double y,double score,double left,double right,double targetY){
         return observe(t,x,y,score,left,right,targetY,null);

@@ -7,11 +7,14 @@ public final class BallStreak {
     private final boolean[] seen=new boolean[S*S];
     private final int[] queue=new int[S*S];
     public static final class Shape {
-        public final double length,width,axisX,axisY;
-        Shape(double l,double w,double x,double y){length=l;width=w;axisX=x;axisY=y;}
+        public final double length,width,axisX,axisY,diameter;
+        Shape(double l,double w,double x,double y){this(l,w,x,y,w);}
+        Shape(double l,double w,double x,double y,double diameter){
+            length=l;width=w;axisX=x;axisY=y;this.diameter=diameter;
+        }
         public boolean usableDiameter() {
             // Minor axis is less affected by motion smear than the long axis.
-            return Double.isFinite(width)&&Double.isFinite(length)&&width>=2.5&&width<=20&&
+            return Double.isFinite(diameter)&&diameter>=2.5&&diameter<=20&&Double.isFinite(width)&&Double.isFinite(length)&&
                 length>=width&&length<=width*4;
         }
         public boolean agrees(double dx,double dy) {
@@ -48,6 +51,43 @@ public final class BallStreak {
         xx=xx/tail-x*x;xy=xy/tail-x*y;yy=yy/tail-y*y;
         double d=Math.hypot(xx-yy,2*xy),a=Math.max(0,(xx+yy+d)/2),b=Math.max(0,(xx+yy-d)/2);
         double angle=.5*Math.atan2(2*xy,xx-yy);
-        return new Shape(4*Math.sqrt(a),4*Math.sqrt(b),Math.cos(angle),Math.sin(angle));
+        double ax=Math.cos(angle),ay=Math.sin(angle);
+        // Measure the half-maximum width across the streak at three nearby
+        // locations. Reject profiles that disagree or touch the patch edge.
+        double diameter=profileDiameter(gray,w,h,cx+x,cy+y,ax,ay,bg);
+        return new Shape(4*Math.sqrt(a),4*Math.sqrt(b),ax,ay,diameter);
     }
+    private static double sample(float[] g,int w,int h,double x,double y){
+        int ix=(int)Math.floor(x),iy=(int)Math.floor(y);
+        if(ix<0||iy<0||ix>=w-1||iy>=h-1)return Double.NaN;
+        double fx=x-ix,fy=y-iy;
+        return (1-fy)*((1-fx)*g[iy*w+ix]+fx*g[iy*w+ix+1])+
+            fy*((1-fx)*g[(iy+1)*w+ix]+fx*g[(iy+1)*w+ix+1]);
+    }
+    private static double profileDiameter(float[] g,int w,int h,double x,double y,
+            double ax,double ay,double bg){
+        double[] widths=new double[3];
+        for(int j=-1;j<=1;j++){
+            double px=x+j*ax,py=y+j*ay,peak=sample(g,w,h,px,py);
+            if(!Double.isFinite(peak)||peak-bg<25)return Double.NaN;
+            double threshold=bg+(peak-bg)*.5,diameter=0;
+            for(int sign=-1;sign<=1;sign+=2){
+                double prev=peak;boolean found=false;
+                for(int step=1;step<=12;step++){
+                    double z=sample(g,w,h,px-sign*ay*step,py+sign*ax*step);
+                    if(!Double.isFinite(z))return Double.NaN;
+                    if(z<=threshold){
+                        diameter+=step-1+(prev-threshold)/Math.max(1e-6,prev-z);
+                        found=true;break;
+                    }
+                    prev=z;
+                }
+                if(!found)return Double.NaN;
+            }
+            widths[j+1]=diameter;
+        }
+        java.util.Arrays.sort(widths);
+        return widths[0]>=2 && widths[2]<=widths[0]*1.4 ? widths[1] : Double.NaN;
+    }
+
 }

@@ -14,21 +14,20 @@ public final class ReleaseBallTracker {
     private static final class Path {
         final long id;
         final ArrayList<BallTrackletSelector.Observation> points;
-        final double penalty, origin;
+        final double penalty, origin, cachedRank;
         Path(long id,ArrayList<BallTrackletSelector.Observation> points,double penalty,double origin) {
             this.id=id;this.points=points;this.penalty=penalty;this.origin=origin;
+            double sum=0;
+            for(BallTrackletSelector.Observation p:points)sum+=p.score;
+            cachedRank=sum/points.size()+.20*Math.min(points.size(),5)
+                +.012*Math.min(Math.max(0,travel()),40)-penalty-.08*origin;
         }
         BallTrackletSelector.Observation last(){return points.get(points.size()-1);}
         double travel(){return last().y-points.get(0).y;}
         boolean confirmed(){
             return points.size()>=3 && last().time-points.get(0).time>=12 && travel()>=4;
         }
-        double rank(){
-            double sum=0;
-            for(BallTrackletSelector.Observation p:points)sum+=p.score;
-            return sum/points.size()+.20*Math.min(points.size(),5)
-                +.012*Math.min(Math.max(0,travel()),40)-penalty-.08*origin;
-        }
+        double rank(){return cachedRank;}
     }
     public static final class Result {
         public final long id;
@@ -53,7 +52,9 @@ public final class ReleaseBallTracker {
         BallTrackletSelector.Observation a=p.last();
         long dt=c.time-a.time;
         if(dt<=0 || dt>MAX_GAP_MS || c.score<.23)return -1;
-        double dx=c.x-a.x,dy=c.y-a.y,d=Math.hypot(dx,dy);
+        double dx=c.x-a.x,dy=c.y-a.y;
+        if(dy<.5 || Math.abs(dx)>2.8*dt+4 || dy>2.8*dt+4)return -1;
+        double d=Math.hypot(dx,dy);
         if(d<.8 || dy<.5 || dy<Math.abs(dx)*.15 || d>2.8*dt+4)return -1;
         double penalty=Math.max(0,dt-30)*.002 + .035*Math.abs(dx)/Math.max(1,dy);
         if(p.points.size()>=2){

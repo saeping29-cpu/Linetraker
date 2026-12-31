@@ -10,7 +10,7 @@ public final class SwingTimingModelTest {
     public static void main(String[] args) {
         SwingTimingModel.ResponseCalibration c=new SwingTimingModel.ResponseCalibration();
         long l=c.rate(70,1);
-        if(l!=75||c.rate(l,1)!=83||c.rate(83,1)!=93||c.rate(93,-1)!=88)
+        if(l!=75||c.rate(l,1)!=83||c.rate(83,1)!=93||c.rate(93,-1)!=90)
             throw new AssertionError("adaptive response");
         if(c.rate(88,0)!=88||c.rate(88,-1)!=83||c.rate(2,-1)!=0)
             throw new AssertionError("feedback bounds/reset");
