@@ -2,6 +2,7 @@ package com.example.linetracker;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /** Timing/trajectory only. All inputs are measured ball positions from the unchanged detector. */
 public final class PitchForecastModel {
@@ -42,6 +43,135 @@ public final class PitchForecastModel {
         if(x-error>=left && x+error<=right)return Call.STRIKE;
         if(x+error<left || x-error>right)return Call.BALL;
         return Call.UNCERTAIN;
+    }
+    private static double median(double[] values,int count) {
+        double[] copy=Arrays.copyOf(values,count);
+        Arrays.sort(copy);
+        return count%2==0?(copy[count/2-1]+copy[count/2])*.5:copy[count/2];
+    }
+    private static final class Lateral {
+        final double x,uncertainty;
+        Lateral(double x,double uncertainty){this.x=x;this.uncertainty=uncertainty;}
+    }
+    /** Weighted polynomial in normalized screen height. Returns null for a degenerate fit. */
+    private static double[] polynomial(double[] u,double[] x,double[] w,int degree,int skip) {
+        int d=degree+1;
+        double[][] m=new double[d][d+1];
+        for(int i=0;i<u.length;i++){
+            if(i==skip)continue;
+            double[] powers={1,u[i],u[i]*u[i],u[i]*u[i]*u[i],sq(sq(u[i]))};
+            for(int r=0;r<d;r++){
+                for(int c=0;c<d;c++)m[r][c]+=w[i]*powers[r+c];
+                m[r][d]+=w[i]*x[i]*powers[r];
+            }
+        }
+        for(int c=0;c<d;c++){
+            int pivot=c;
+            for(int r=c+1;r<d;r++)if(Math.abs(m[r][c])>Math.abs(m[pivot][c]))pivot=r;
+            if(Math.abs(m[pivot][c])<1e-7)return null;
+            double[] tmp=m[c];m[c]=m[pivot];m[pivot]=tmp;
+            double divisor=m[c][c];
+            for(int j=c;j<=d;j++)m[c][j]/=divisor;
+            for(int r=0;r<d;r++)if(r!=c){
+                double factor=m[r][c];
+                for(int j=c;j<=d;j++)m[r][j]-=factor*m[c][j];
+            }
+        }
+        double[] result=new double[d];
+        for(int i=0;i<d;i++)result[i]=m[i][d];
+        return result;
+    }
+    private static double evaluate(double[] b,double u) {
+        return b[0]+b[1]*u+(b.length>2?b[2]*u*u:0);
+    }
+    /** Use curvature only when it improves held-out observations on this pitch. */
+    private static double[] curvature(double[] u,double[] x,double[] weights,double distance) {
+        int n=u.length;
+        if(n<6)return null;
+        double span=Math.abs(u[0]);
+        if(span<25 || distance>span*1.5)return null;
+        double[] normalized=new double[n];
+        for(int i=0;i<n;i++)normalized[i]=u[i]/span;
+        double linearError=0,curveError=0;
+        for(int i=0;i<n;i++){
+            double[] l=polynomial(normalized,x,weights,1,i);
+            double[] c=polynomial(normalized,x,weights,2,i);
+            if(l==null||c==null)return null;
+            linearError+=weights[i]*Math.min(64,sq(x[i]-evaluate(l,normalized[i])));
+            curveError+=weights[i]*Math.min(64,sq(x[i]-evaluate(c,normalized[i])));
+        }
+        if(curveError+1>=linearError*.72)return null;
+        double[] fit=polynomial(normalized,x,weights,2,-1);
+        if(fit==null || Math.abs(fit[2])>20)return null;
+        double z=distance/span;
+        double predicted=evaluate(fit,z);
+        if(!Double.isFinite(predicted))return null;
+        return new double[]{predicted,Math.sqrt(curveError/n)};
+    }
+    /** Robust x(y) fit. Keeps the vertical arrival-time calculation independent. */
+    private static Lateral lateral(ArrayList<Point> a,double target,double travel,long now) {
+        int n=a.size();
+        double origin=a.get(n-1).y;
+        double[] w=new double[n],u=new double[n],x=new double[n],scratch=new double[n];
+        for(int i=0;i<n;i++){
+            Point p=a.get(i);
+            u[i]=p.y-origin;x[i]=p.x;
+            w[i]=(.30+.70*clamp(p.score,0,1))*Math.exp((p.t-now)/100.0*.65);
+        }
+        // Median pair slopes provide a starting point resistant to a single bad center.
+        double[] slopes=new double[n*(n-1)/2];int k=0;
+        for(int i=0;i<n;i++)for(int j=i+1;j<n;j++)
+            if(Math.abs(u[j]-u[i])>=3)slopes[k++]=(x[j]-x[i])/(u[j]-u[i]);
+        if(k==0)return null;
+        double slope=median(slopes,k);
+        for(int i=0;i<n;i++)scratch[i]=x[i]-slope*u[i];
+        double intercept=median(scratch,n),scale=1.7;
+        double sw=0,mu=0,mx=0,spread=0,sse=0;
+        double[] robust=new double[n];
+        // Huber reweighting limits the influence of a displaced observation.
+        for(int iteration=0;iteration<3;iteration++){
+            for(int i=0;i<n;i++)scratch[i]=Math.abs(x[i]-intercept-slope*u[i]);
+            scale=Math.max(1.7,1.4826*median(scratch,n));
+            sw=0;mu=0;mx=0;
+            for(int i=0;i<n;i++){
+                double residual=Math.abs(x[i]-intercept-slope*u[i]);
+                robust[i]=w[i]*Math.min(1,1.5*scale/Math.max(1e-6,residual));
+                sw+=robust[i];mu+=robust[i]*u[i];mx+=robust[i]*x[i];
+            }
+            mu/=sw;mx/=sw;spread=0;double cov=0;
+            for(int i=0;i<n;i++){
+                spread+=robust[i]*sq(u[i]-mu);
+                cov+=robust[i]*(u[i]-mu)*(x[i]-mx);
+            }
+            if(spread<1e-4)return null;
+            slope=cov/spread;intercept=mx-slope*mu;
+        }
+        if(Math.abs(slope)>2.0)return null;
+        double maxErr=0;
+        for(int i=0;i<n;i++){
+            double e=x[i]-intercept-slope*u[i];
+            sse+=robust[i]*e*e;maxErr=Math.max(maxErr,Math.abs(e));
+        }
+        // A very large mismatch can indicate an identity switch.
+        if(maxErr>Math.max(12,travel*.45))return null;
+        double distance=target-origin;
+        double prediction=intercept+slope*distance;
+        double curveDisagreement=0;
+        double[] curve=curvature(u,x,robust,distance);
+        if(curve!=null){
+            double delta=curve[0]-prediction;
+            double limit=12+Math.abs(distance)*.15;
+            if(Math.abs(delta)<=limit){
+                prediction+=delta*.65;
+                curveDisagreement=Math.abs(delta)*.35;
+            }
+        }
+        double sigma=Math.max(scale,Math.sqrt(sse/sw));
+        double uncertainty=2.2+sigma*Math.sqrt(1+sq(distance-mu)*sw/spread)/Math.sqrt(n)
+            +Math.abs(distance)*.025;
+        // Extrapolation beyond the observed span is less certain.
+        uncertainty+=Math.max(0,distance-Math.abs(u[0]))*.025+curveDisagreement;
+        return new Lateral(prediction,clamp(uncertainty,3,60));
     }
     public Forecast observe(long t,double x,double y,double score,double left,double right,double targetY){
         if(!Double.isFinite(x)||!Double.isFinite(y)||!Double.isFinite(score)
@@ -110,25 +240,9 @@ public final class PitchForecastModel {
         double distance=targetY-y;
         double eta=100*(q>1e-6?2*distance/(v+Math.sqrt(v*v+4*q*distance)):distance/v);
         if(!Double.isFinite(eta)||eta<=0||eta>260)return null;
-        // In rendered perspective x(y), rather than x(t), is less sensitive to acceleration.
-        double my=sy/sw,mx=sx/sw,vy=0,cov=0;
-        for(Point p:a){
-            double u=(p.t-t)/100.0,w=(.30+.70*p.score)*Math.exp(u*.65);
-            vy+=w*sq(p.y-my);cov+=w*(p.y-my)*(p.x-mx);
-        }
-        if(vy<1e-4)return null;
-        double slope=cov/vy;
-        if(Math.abs(slope)>2.0)return null;
-        double crossX=mx+slope*(targetY-my), xSse=0,maxXErr=0;
-        for(Point p:a){
-            double u=(p.t-t)/100.0,w=(.30+.70*p.score)*Math.exp(u*.65);
-            double ex=p.x-(mx+slope*(p.y-my));xSse+=w*ex*ex;maxXErr=Math.max(maxXErr,Math.abs(ex));
-        }
-        if(maxXErr>Math.max(7,travel*.23))return null;
-        double sigma=Math.max(1.7,Math.sqrt(xSse/sw));
-        double uncertainty=2.2+sigma*Math.sqrt(1+sq(targetY-my)*sw/vy)/Math.sqrt(a.size())+distance*.025;
-        uncertainty=clamp(uncertainty,3,60);
-        return new Forecast(pitchId,first.t,t,t+Math.round(eta),targetY,crossX,uncertainty,eta,err,
-            v/100,q/5000,a.size(),classify(crossX,uncertainty,left,right),false);
+        Lateral lateral=lateral(a,targetY,travel,t);
+        if(lateral==null)return null;
+        return new Forecast(pitchId,first.t,t,t+Math.round(eta),targetY,lateral.x,lateral.uncertainty,eta,err,
+            v/100,q/5000,a.size(),classify(lateral.x,lateral.uncertainty,left,right),false);
     }
 }
