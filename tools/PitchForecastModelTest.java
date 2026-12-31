@@ -70,6 +70,19 @@ public final class PitchForecastModelTest {
             f=m.observe(1000+22*i,122,y,.9,L,R,Y);
         }
         check(f!=null && f.call==PitchForecastModel.Call.UNCERTAIN,"boundary remains uncertain");
+        // Filtered forecasts remain finite under uneven frame intervals and measurement noise.
+        m.reset();
+        int[] times={0,17,39,60,86,107,133};
+        double[] noise={1,-1,2,-2,1,0,-1};
+        for(int i=0;i<times.length;i++){
+            double y=100+.60*times[i];
+            f=m.observe(12000+times[i],70+.25*(y-100)+noise[i],y,.85,L,R,Y);
+        }
+        check(f!=null && Double.isFinite(f.crossingX) && Math.abs(f.crossingX-93.5)<5,
+            "Kalman irregular noisy observations");
+        check(f.call==PitchForecastModel.Call.STRIKE,"filtered central strike");
+        m.missing(13000);
+        check(feed(m,13001,75,110)==null,"filter cleared after gap");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.BALL)==0xff00ff00,"green ball");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.STRIKE)==0xffffff00,"yellow strike");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.UNCERTAIN)==0xffffffff,"white unknown");
