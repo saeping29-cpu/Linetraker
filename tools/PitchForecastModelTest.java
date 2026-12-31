@@ -55,6 +55,7 @@ public final class PitchForecastModelTest {
         m.reset();
         feed(m,9000,70,100);feed(m,9025,72,120);check(feed(m,9050,74,95)==null,"direction reversal");
         check(m.observe(9080,Double.NaN,110,.9,L,R,Y)==null,"nonfinite measurement");
+        check(m.observe(9090,75,Double.NaN,.9,L,R,Y)==null,"nonfinite height");
         // Lateral curvature is evaluated from observed coordinates only.
         m.reset();
         for(int i=0;i<7;i++){
@@ -91,6 +92,31 @@ public final class PitchForecastModelTest {
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.BALL)==0xff00ff00,"green ball");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.STRIKE)==0xffffff00,"yellow strike");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.UNCERTAIN)==0xffffffff,"white unknown");
+        // Identical path and pitch label, different measured speeds.
+        long fastCross=0,slowCross=0;
+        for(double speed:new double[]{.85,.48}){
+            m.reset();
+            for(int t:new int[]{0,17,39,60,80}){
+                double y=100+speed*t;
+                f=feed(m,15000+t,70+.12*(y-100),y);
+            }
+            check(f!=null,"speed-specific forecast");
+            check(Math.abs(f.crossingMs-(15000+94/speed))<=2,"speed-specific arrival");
+            if(speed>.7)fastCross=f.crossingMs;else slowCross=f.crossingMs;
+        }
+        check(slowCross-fastCross>70,"same path has different deadlines");
+        m.reset();
+        // A slowing projection must also be eligible for a curved time fit.
+        for(int t=0;t<=100;t+=20){
+            double y=90+.9*t-.0015*t*t;
+            f=feed(m,16000+t,70+.10*(y-90),y);
+        }
+        double slowCrossTruth=(.9-Math.sqrt(.9*.9-4*.0015*104))/.003;
+        check(f!=null && f.accelerationY<0 && Math.abs(f.crossingMs-(16000+slowCrossTruth))<5,
+            "decelerating arrival");
+        m.reset();
+        feed(m,17000,70,100);feed(m,17020,71,112);feed(m,17040,72,124);
+        check(feed(m,17060,73,155)==null,"displaced latest sample cannot trigger");
         System.out.println("PitchForecastModelTest PASS: linear, acceleration, balls, strikes, uncertainty, freshness, late guard, pitch identity");
     }
 }

@@ -203,6 +203,44 @@ public final class PitchForecastModel {
         if(!Double.isFinite(predicted))return null;
         return new double[]{predicted,Math.sqrt(curveError/n)};
     }
+    /** Fits screen height against the actual timestamps of this pitch only.
+     * Velocity is in grid units per 100 ms. A quadratic is used only when
+     * the observations support it and motion remains forward to the target.
+     */
+    private static final class VerticalFit {
+        final double[] b;
+        final double loss;
+        VerticalFit(double[] b,double loss){this.b=b;this.loss=loss;}
+    }
+    private static VerticalFit verticalFit(double[] u,double[] y,double[] base,int degree) {
+        int n=u.length;
+        double[] weights=Arrays.copyOf(base,n),errors=new double[n],b=null;
+        for(int iteration=0;iteration<3;iteration++){
+            b=polynomial(u,y,weights,degree,-1);
+            if(b==null)return null;
+            for(int i=0;i<n;i++)errors[i]=Math.abs(y[i]-evaluate(b,u[i]));
+            double scale=Math.max(1.5,1.4826*median(errors,n));
+            for(int i=0;i<n;i++)weights[i]=base[i]*Math.min(1,1.5*scale/Math.max(1e-6,errors[i]));
+        }
+        b=polynomial(u,y,weights,degree,-1);
+        if(b==null)return null;
+        double loss=0,sw=0;
+        for(int i=0;i<n;i++){
+            loss+=base[i]*Math.min(64,sq(y[i]-evaluate(b,u[i])));
+            sw+=base[i];
+        }
+        return new VerticalFit(b,loss/Math.max(sw,1e-6));
+    }
+    private static boolean forwardFit(VerticalFit fit,double firstU,double target) {
+        if(fit==null)return false;
+        double pos=fit.b[0],v=fit.b[1],q=fit.b.length>2?fit.b[2]:0;
+        if(!Double.isFinite(pos)||!Double.isFinite(v)||!Double.isFinite(q)
+            ||v<8||v>350||Math.abs(q)>100||v+2*q*firstU<8)return false;
+        double d=target-pos,disc=v*v+4*q*d;
+        if(d<=0||disc<=0)return false;
+        double eta=2*d/(v+Math.sqrt(disc));
+        return Double.isFinite(eta)&&eta>0&&eta<=2.6&&v+2*q*eta>=8;
+    }
     /** Robust x(y) fit. Keeps the vertical arrival-time calculation independent. */
     private static Lateral lateral(ArrayList<Point> a,double target,double travel,long now) {
         int n=a.size();
@@ -283,6 +321,19 @@ public final class PitchForecastModel {
                 points.clear();observedCrossing=null;motionFilter.reset();prev=null;
             }
         }
+        // A single misplaced center must not be interpreted as a speed change.
+        // Keep the prior observations so the next real frame can recover.
+        if(prev!=null && points.size()>=3 && t-prev.t<=70){
+            var it=points.descendingIterator();
+            it.next();
+            Point prior=it.next();
+            double dt=prev.t-prior.t;
+            if(dt>=8 && prev.y>prior.y){
+                double step=(prev.y-prior.y)*(t-prev.t)/dt;
+                double expected=prev.y+step;
+                if(Math.abs(y-expected)>Math.max(7,Math.abs(step)*.65))return null;
+            }
+        }
         lastSeen=t;
         motionFilter.observe(t,x,y,score);
         points.addLast(new Point(t,x,y,score));
@@ -306,36 +357,33 @@ public final class PitchForecastModel {
         Point first=a.get(0), last=a.get(a.size()-1);
         double travel=last.y-first.y,span=last.t-first.t;
         if(span<25 || travel<8 || score<.23)return null;
-        // Recent samples carry more weight, while confidence limits weak candidates' influence.
-        double sw=0,sy=0,sx=0,scoreSum=0;
-        double s2=0,s3=0,s4=0,by1=0,by2=0,yy=0;
-        for(Point p:a){
-            double u=(p.t-t)/100.0, w=(.30+.70*p.score)*Math.exp(u*.65);
-            double dy=p.y-y;
-            sw+=w;sy+=w*p.y;sx+=w*p.x;scoreSum+=p.score;
-            s2+=w*u*u;s3+=w*u*u*u;s4+=w*u*u*u*u;
-            by1+=w*u*dy;by2+=w*u*u*dy;yy+=w*dy*dy;
+        // Refit on every observation using real frame intervals. Pitch names
+        // and displayed speed are deliberately not used as timing constants.
+        int n=a.size();
+        double[] times=new double[n],heights=new double[n],weights=new double[n];
+        double scoreSum=0;
+        for(int i=0;i<n;i++){
+            Point p=a.get(i);
+            times[i]=(p.t-t)/100.0;heights[i]=p.y;
+            weights[i]=(.30+.70*clamp(p.score,0,1))*Math.exp(times[i]*.65);
+            scoreSum+=p.score;
         }
-        if(scoreSum/a.size()<.40 || s2<1e-5)return null;
-        double lv=by1/s2, v=lv, q=0;
-        if(lv<8 || lv>350)return null;
-        double linearSse=Math.max(0,yy-2*lv*by1+lv*lv*s2);
-        double det=s2*s4-s3*s3;
-        // y(t)=y_now + v*t + q*t^2, t measured in units of 100ms.
-        // Accept positive acceleration only when it materially improves the measured fit.
-        if(a.size()>=4 && span>=45 && det>1e-6){
-            double cv=(by1*s4-by2*s3)/det, cq=(by2*s2-by1*s3)/det;
-            if(cv>=lv && cv<=350 && cq>=0 && cq<=100 && cv+2*cq*((first.t-t)/100.0)>=-10){
-                double err=Math.max(0,yy-2*cv*by1-2*cq*by2+cv*cv*s2+2*cv*cq*s3+cq*cq*s4);
-                if(err+1<linearSse*.82){v=cv;q=cq;}
-            }
+        if(scoreSum/n<.40)return null;
+        VerticalFit line=verticalFit(times,heights,weights,1);
+        VerticalFit fit=line;
+        // Permit acceleration or deceleration only with a material improvement.
+        if(n>=5 && span>=45 && line!=null){
+            VerticalFit curve=verticalFit(times,heights,weights,2);
+            if(forwardFit(curve,times[0],targetY) && curve.loss+0.5<line.loss*.70)fit=curve;
         }
-        double err=0;
-        for(Point p:a){double u=(p.t-t)/100.0;err=Math.max(err,Math.abs(p.y-(y+v*u+q*u*u)));}
-        if(err>Math.max(5.0,travel*.22))return null;
-        double distance=targetY-y;
-        double eta=100*(q>1e-6?2*distance/(v+Math.sqrt(v*v+4*q*distance)):distance/v);
-        if(!Double.isFinite(eta)||eta<=0||eta>260)return null;
+        if(!forwardFit(fit,times[0],targetY))return null;
+        double pos=fit.b[0],v=fit.b[1],q=fit.b.length>2?fit.b[2]:0;
+        // A displaced newest measurement is not a reliable firing signal.
+        if(Math.abs(pos-y)>Math.max(5,travel*.15))return null;
+        double err=Math.sqrt(fit.loss);
+        if(err>Math.max(3,travel*.10))return null;
+        double distance=targetY-pos;
+        double eta=100*2*distance/(v+Math.sqrt(v*v+4*q*distance));
         Lateral lateral=lateral(a,targetY,travel,t);
         if(lateral==null)return null;
         Lateral kalman=motionFilter.crossing(targetY,eta);
