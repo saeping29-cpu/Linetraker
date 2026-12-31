@@ -29,7 +29,7 @@ public final class BallForest {
             if (in.readInt() != 0x4c424631) throw new IOException("Invalid forest format");
             int count = in.readInt();
             featureCount = in.readInt();
-            if (count < 1 || count > 1000 || featureCount != 202) throw new IOException("Invalid forest size");
+            if (count < 1 || count > 1000 || (featureCount != 202 && featureCount != 427)) throw new IOException("Invalid forest size");
             trees = new Tree[count];
             for (int k = 0; k < count; k++) {
                 int n = in.readInt();

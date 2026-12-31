@@ -35,6 +35,11 @@ jobs:
           mkdir -p /tmp/track-tests
           javac -d /tmp/track-tests app/src/main/java/com/example/linetracker/BallTrackletSelector.java tools/BallTrackletSelectorTest.java
           java -cp /tmp/track-tests com.example.linetracker.BallTrackletSelectorTest
+      - name: Test v6 frame model and current observations
+        run: |
+          mkdir -p /tmp/frame-tests
+          javac -d /tmp/frame-tests app/src/main/java/com/example/linetracker/{BallForest,BallFrameFeatures,BallTrackletSelector,FrameBallSelector}.java tools/FrameModelTest.java
+          java -cp /tmp/frame-tests com.example.linetracker.FrameModelTest app/src/main/assets/ball_frame_v6.bin.gz
       - run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
