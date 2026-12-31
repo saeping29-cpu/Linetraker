@@ -27,7 +27,9 @@ final class BallTrackletSelector {
         }
     }
     private List<Path> previous=new ArrayList<>(), older=new ArrayList<>();
-    void reset() { previous.clear(); older.clear(); }
+    private List<Observation> selectedPoints=new ArrayList<>();
+    List<Observation> observations() { return selectedPoints; }
+    void reset() { previous.clear(); older.clear(); selectedPoints=new ArrayList<>(); }
     private static double extension(Path path, Observation c) {
         Observation a=path.last();
         long dt=c.time-a.time;
@@ -51,6 +53,7 @@ final class BallTrackletSelector {
         return sum/n+Math.min(n,4)*.07-p.penalty+Math.min(travel,35)*.002;
     }
     Observation select(List<Observation> candidates, boolean banner, boolean sceneCut) {
+        selectedPoints=new ArrayList<>();
         if(banner || sceneCut) reset();
         if(banner) return null;
         List<Path> current=new ArrayList<>();
@@ -81,6 +84,7 @@ final class BallTrackletSelector {
             if(q>bestQuality) { bestQuality=q; best=chosen; }
         }
         older=previous; previous=current;
+        if(best!=null) selectedPoints=new ArrayList<>(best.points);
         return best==null ? null : best.last();
     }
 }
