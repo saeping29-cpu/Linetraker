@@ -65,6 +65,25 @@ class CaptureAndTrackService : Service() {
     }
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
+    private lateinit var swing: SwingCoordinator
+    private lateinit var picker: SwingTargetPicker
+    private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
+    private var targetY = 0.60f
+    private var responseMs = 70L
+    private val latestSwingFrame = AtomicReference<Pair<Long, BallDetectionResult?>?>(null)
+    private val swingPostPending = AtomicBoolean(false)
+    private val deliverSwing = object : Runnable {
+        override fun run() {
+            val frame = latestSwingFrame.getAndSet(null)
+            swingPostPending.set(false)
+            if (frame != null && isAutoSwingEnabled) {
+                swing.onFrame(frame.first, frame.second)
+                if (!swing.isEnabled) disarmSwing()
+            }
+            if (latestSwingFrame.get() != null && swingPostPending.compareAndSet(false, true))
+                mainHandler.post(this)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -81,10 +100,17 @@ class CaptureAndTrackService : Service() {
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this, visionHandler)
         android.widget.Toast.makeText(this,
-            if (trackerEngine.isForestActive) "학습 모델 시험 모드 · 자동 타격 꺼짐" else "기존 탐지 모드",
+            if (trackerEngine.isForestActive) "타격 버튼 위치를 설정한 후 자동 타격을 켜세요" else "기존 탐지 모드 · 자동 타격 사용 불가",
             android.widget.Toast.LENGTH_LONG).show()
 
 
+        targetY = timingPrefs.getFloat("target_y", 0.60f).coerceIn(0.50f, 0.62f)
+        responseMs = timingPrefs.getLong("response_ms", 70L).coerceIn(0, 150)
+        picker = SwingTargetPicker(this)
+        swing = SwingCoordinator(this, screenWidth, screenHeight) { message ->
+            if (::controlPanelView.isInitialized) controlPanelView.updateTimingStatus(message)
+        }
+        swing.configure(targetY, responseMs)
         setupOverlayHud()
         setupFloatingControlPanel()
     }
@@ -142,6 +168,7 @@ class CaptureAndTrackService : Service() {
             windowManager = windowManager,
             layoutParams = panelParams,
             onToggleTracking = { active ->
+                if (!active) disarmSwing()
                 isTrackingActive = false
                 visionHandler.post { trackerEngine.reset() }
                 hudView.updateDetection(null)
@@ -149,16 +176,34 @@ class CaptureAndTrackService : Service() {
                 isTrackingActive = active
             },
             onSwingYChanged = { ratio ->
+                targetY = ratio.coerceIn(0.50f, 0.62f)
+                timingPrefs.edit().putFloat("target_y", targetY).apply()
+                swing.configure(targetY, responseMs)
                 visionHandler.post { trackerEngine.swingTriggerYRatio = ratio }
                 hudView.swingTriggerYRatio = ratio
                 hudView.postInvalidate()
             },
             onLatencyChanged = { ms ->
+                responseMs = ms.coerceIn(0, 150)
+                timingPrefs.edit().putLong("response_ms", responseMs).apply()
+                swing.configure(targetY, responseMs)
                 visionHandler.post { trackerEngine.latencyOffsetMs = ms }
             },
             onAutoSwingToggled = { enabled ->
-                isAutoSwingEnabled = enabled
+                if (!enabled) {
+                    isAutoSwingEnabled = false
+                    if (swing.isEnabled) swing.setEnabled(false)
+                } else {
+                    isAutoSwingEnabled = isTrackingActive && trackerEngine.isForestActive && swing.setEnabled(true)
+                    if (!isAutoSwingEnabled) {
+                        if (!trackerEngine.isForestActive) controlPanelView.updateTimingStatus("가로 학습 모드에서만 사용 가능")
+                        mainHandler.post { if (::controlPanelView.isInitialized) controlPanelView.setAutoSwingChecked(false) }
+                    }
+                }
             },
+            onChooseSwingTarget = { chooseSwingTarget() },
+            initialTargetY = targetY,
+            initialLatency = responseMs,
             onRecordToggle = { visionHandler.post { toggleRecording() } },
             onAdjustRegion = {
                 RegionCalibrationDialog.show(this)
@@ -218,17 +263,42 @@ class CaptureAndTrackService : Service() {
                     controlPanelView.updateTelemetry(result)
                 }
 
-                if (isAutoSwingEnabled && result != null && result.shouldTriggerSwing && result.isStrikePredicted) {
-                    Handler(Looper.getMainLooper()).post {
-                        if (isTrackingActive && isAutoSwingEnabled) AutoSwingAccessibilityService.instance?.performSwingTap(
-                            x = screenWidth * 0.80f, y = screenHeight * 0.75f
-                        )
-                    }
+                if (isAutoSwingEnabled) {
+                    latestSwingFrame.set(now to result)
+                    if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
                 }
             } finally {
                 image.close()
             }
         }, visionHandler)
+    }
+
+    private fun disarmSwing() {
+        isAutoSwingEnabled = false
+        latestSwingFrame.set(null)
+        mainHandler.removeCallbacks(deliverSwing)
+        swingPostPending.set(false)
+        if (::swing.isInitialized && swing.isEnabled) swing.setEnabled(false)
+        if (::controlPanelView.isInitialized) controlPanelView.setAutoSwingChecked(false)
+    }
+
+    private fun chooseSwingTarget() {
+        disarmSwing()
+        val access = AutoSwingAccessibilityService.instance
+        val pkg = access?.foregroundPackage
+        if (pkg.isNullOrBlank() || pkg == packageName || pkg == "android" ||
+            pkg.startsWith("com.android.")) {
+            Toast.makeText(this, "접근성을 켜고 게임 화면으로 이동한 뒤 설정하세요", Toast.LENGTH_LONG).show()
+            return
+        }
+        picker.show(pkg) { x, y ->
+            if (AutoSwingAccessibilityService.instance?.foregroundPackage == pkg) {
+                swing.saveTarget(x, y, pkg)
+                Toast.makeText(this, "타격 버튼 위치 저장 완료", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "화면이 바뀌어 저장하지 않았습니다", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun toggleRecording() {
@@ -367,6 +437,9 @@ class CaptureAndTrackService : Service() {
     }
 
     override fun onDestroy() {
+        isAutoSwingEnabled = false
+        if (::picker.isInitialized) picker.close()
+        if (::swing.isInitialized) swing.close { file -> saveDiagnostics(file) }
         super.onDestroy()
         imageReader?.setOnImageAvailableListener(null, null)
         virtualDisplay?.release()
