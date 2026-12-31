@@ -4,8 +4,18 @@ package com.example.linetracker;
 public final class SwingDeadline {
     public static final long MAX_LATE_MS=24;
     public enum Action { WAIT, FIRE, EXPIRED, NO_STRIKE }
+    public static final class Plan {
+        public final long crossingMs,inputDelayMs,dispatchMs,frameAgeMs;
+        private Plan(long crossing,long delay,long observed,long now){
+            crossingMs=crossing;inputDelayMs=Math.max(0,Math.min(150,delay));
+            dispatchMs=crossingMs-inputDelayMs;frameAgeMs=now-observed;
+        }
+    }
+    public static Plan plan(PitchForecastModel.Forecast f,long inputDelay,long now){
+        return new Plan(f.crossingMs,inputDelay,f.observedAtMs,now);
+    }
     public static long due(PitchForecastModel.Forecast f,long latency){
-        return f.crossingMs-Math.max(0,Math.min(150,latency));
+        return plan(f,latency,f.observedAtMs).dispatchMs;
     }
     /** A single missing observation may keep an existing reservation only
      * while its last measured forecast is still eligible. Scene cuts never bridge. */
