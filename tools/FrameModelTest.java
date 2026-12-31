@@ -14,6 +14,12 @@ public final class FrameModelTest {
   BallTrackletSelector.Observation second=p(1050,62,87,.25);
   check(s.select(Arrays.asList(p(1050,110,80,.50),second),1050,false,false)==second,"nearby weak observed point");
   check(s.select(Collections.emptyList(),1075,false,false)==null,"no generated position");
+  s.reset();
+  s.select(Collections.singletonList(p(2000,61,143,.8)),2000,false,false);
+  s.select(Collections.singletonList(p(2025,64,154,.8)),2025,false,false);
+  BallTrackletSelector.Observation fast=p(2050,69,192,.28);
+  check(s.select(Collections.singletonList(fast),2050,false,false)==fast,"allow measured perspective acceleration");
+  s.reset();
   check(s.select(Collections.singletonList(p(1100,66,101,.9)),1100,false,true)==null,"scene cut suppresses selection");
   check(s.select(Collections.singletonList(p(1125,66,101,.25)),1125,false,false)==null,"cut clears continuity");
   check(s.select(Collections.singletonList(p(1150,67,109,.9)),1150,true,false)==null,"banner suppresses selection");
