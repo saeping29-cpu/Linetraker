@@ -43,8 +43,13 @@ jobs:
       - name: Test crash regression and ball ring
         run: |
           mkdir -p /tmp/ring-tests
-          javac -d /tmp/ring-tests app/src/main/java/com/example/linetracker/{DetectionDisplay,BallRingRadius,FrameInputLayout}.java tools/CrashAndRingTest.java
+          javac -d /tmp/ring-tests app/src/main/java/com/example/linetracker/{DetectionDisplay,BallRingRadius,FrameInputLayout,PitchForecastModel}.java tools/CrashAndRingTest.java
           java -cp /tmp/ring-tests com.example.linetracker.CrashAndRingTest
+      - name: Test pitch forecast and swing deadlines
+        run: |
+          mkdir -p /tmp/pitch-tests
+          javac -d /tmp/pitch-tests app/src/main/java/com/example/linetracker/{PitchForecastModel,SwingDeadline,DetectionDisplay}.java tools/PitchForecastModelTest.java
+          java -cp /tmp/pitch-tests com.example.linetracker.PitchForecastModelTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |
