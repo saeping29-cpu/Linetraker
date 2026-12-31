@@ -23,6 +23,14 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
                 put("predicted", result?.isPredicted ?: false)
+                result?.forecast?.let { f ->
+                    put("forecast", f.call.name)
+                    put("forecast_x", (result.predictedImpactX - region.left) / region.width().toDouble())
+                    put("forecast_y", (result.predictedImpactY - region.top) / region.height().toDouble())
+                    put("forecast_eta_ms", f.etaMs)
+                    put("forecast_x_uncertainty_roi_px", f.xUncertainty)
+                    put("forecast_observed_crossing", f.crossed)
+                }
             }
             out.write(row.toString())
             out.newLine()
