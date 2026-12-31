@@ -200,7 +200,8 @@ class SwingCoordinator(
             report(if (d.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
             return
         }
-        val due = SwingDeadline.due(d, latency)
+        val plan = SwingDeadline.plan(d, latency, now)
+        val due = plan.dispatchMs
         when (SwingDeadline.decide(d, now, latency)) {
             SwingDeadline.Action.EXPIRED -> {
                 cancel()
@@ -226,7 +227,7 @@ class SwingCoordinator(
                 guessFirstMs = confirmedGuess?.firstMs ?: -1
                 if (lastScheduledPitch != d.pitchId) {
                     lastScheduledPitch = d.pitchId
-                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; response_ms=$latency", due, d.crossingMs)
+                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${plan.inputDelayMs}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
                 }
                 if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
                     main.removeCallbacks(fire)
@@ -251,7 +252,8 @@ class SwingCoordinator(
             (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
             cancel(); return
         }
-        val due = SwingDeadline.due(d, latency)
+        val plan = SwingDeadline.plan(d, latency, now)
+        val due = plan.dispatchMs
         when (SwingDeadline.decide(d, now, latency)) {
             SwingDeadline.Action.WAIT -> {
                 scheduledAt = due
@@ -286,7 +288,7 @@ class SwingCoordinator(
         }
         if (accepted) { lastDispatchAt = now; rated = false }
         event(if (accepted) "dispatch" else "rejected",
-            "observed_age_ms=${now-d.observedAtMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}; response_ms=$latency",
+            "frame_age_ms=${plan.frameAgeMs}; input_delay_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
             due, d.crossingMs, now-due)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }
