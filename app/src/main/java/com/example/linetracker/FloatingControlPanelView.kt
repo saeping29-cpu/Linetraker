@@ -133,7 +133,7 @@ class FloatingControlPanelView(
 
         // 터치 지연 슬라이더 (0ms ~ 150ms)
         val delayLabel = TextView(context).apply {
-            text = "타격 반응 지연: ${initialLatency}ms"
+            text = "입력 지연 보정: ${initialLatency}ms"
             setTextColor(Color.LTGRAY)
             textSize = 12f
             setPadding(0, 10, 0, 0)
@@ -143,7 +143,7 @@ class FloatingControlPanelView(
             progress = initialLatency.toInt().coerceIn(0, 150)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    delayLabel.text = "타격 반응 지연: ${p}ms"
+                    delayLabel.text = "입력 지연 보정: ${p}ms"
                     if (fromUser) onLatencyChanged(p.toLong())
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -295,7 +295,12 @@ class FloatingControlPanelView(
                     val eta = if (forecast.crossed) "통과" else "${(forecast.crossingMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)}ms 후"
                     " · ${result.predictedImpactX.toInt()},${result.predictedImpactY.toInt()} · $eta"
                 }
-                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${DetectionDisplay.radiusText(result.radius)}px\n궤적: $verdict$detail"
+                val early = result.early?.let {
+                    val pct = (it.strikeProbability * 100).toInt().coerceIn(0, 100)
+                    val eta = (it.crossingMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                    "\n${if (result.releaseTracked) "릴리스 추적" else "궤적 추적"} · 스트라이크 추정 ${pct}% · 도착 ${eta}ms 후"
+                } ?: ""
+                infoText.text = "공: x=${result.x.toInt()}, y=${result.y.toInt()} r=${DetectionDisplay.radiusText(result.radius)}px\n궤적: $verdict$detail$early"
             }
         }
     }
