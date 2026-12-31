@@ -30,6 +30,8 @@ class SwingCoordinator(
     private var decision: SwingTimingModel.Decision? = null
     private var scheduledAt = -1L
     private var lastProcessed = -1L
+    private var lastDispatchAt = -1L
+    private var rated = true
     private var lastStatus = ""
     private var closed = false
     private val fire = Runnable { dispatch() }
@@ -89,6 +91,13 @@ class SwingCoordinator(
         model.reset()
         lastProcessed = -1
         if (enabled) { enabledAt = SystemClock.elapsedRealtime(); report("설정 변경 · 대기") }
+    }
+    fun feedback(value: Int): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (lastDispatchAt < 0 || now-lastDispatchAt < 700 || now-lastDispatchAt > 12000 || rated) return false
+        rated = true
+        event("user_feedback", when { value < 0 -> "early"; value > 0 -> "late"; else -> "on_time" })
+        return true
     }
     private fun cancel() {
         main.removeCallbacks(fire)
@@ -163,6 +172,7 @@ class SwingCoordinator(
                 report(if (state == "completed") "터치 전달 완료" else "터치 취소")
             }
         }
+        if (accepted) { lastDispatchAt = now; rated = false }
         event(if (accepted) "dispatch" else "rejected", "현재 관측 기반", d.dueMs, d.crossingMs, now-d.dueMs)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }
