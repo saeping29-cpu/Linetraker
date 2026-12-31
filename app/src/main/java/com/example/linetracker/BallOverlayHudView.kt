@@ -33,25 +33,9 @@ class BallOverlayHudView(context: Context) : View(context) {
         pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
     }
 
-    private val ballFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
     private val ballRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-    }
-
-    private val trajectoryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 4f
-    }
-
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 28f
-        typeface = Typeface.DEFAULT_BOLD
-        setShadowLayer(4f, 2f, 2f, Color.BLACK)
+        strokeWidth = 3f
     }
 
     fun updateDetection(result: BallDetectionResult?) {
@@ -83,28 +67,11 @@ class BallOverlayHudView(context: Context) : View(context) {
         }
 
         currentDetection?.let { ball ->
-            val baseColor = if (ball.isPredicted) Color.YELLOW else if (ball.isStrikePredicted) {
-                Color.rgb(0, 230, 118) // STRIKE: 초록색
-            } else {
-                Color.rgb(255, 23, 68)  // BALL: 빨간색
-            }
-
-            // 예측 궤적 선 그리기
-            trajectoryPaint.color = Color.argb(180, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            canvas.drawLine(ball.x, ball.y, ball.predictedImpactX, ball.predictedImpactY, trajectoryPaint)
-
-            // 공 위에 반투명 색상 채우기
-            ballFillPaint.color = Color.argb(175, Color.red(baseColor), Color.green(baseColor), Color.blue(baseColor))
-            if (!ball.isPredicted) canvas.drawCircle(ball.x, ball.y, ball.radius + 4f, ballFillPaint)
-
-            // 공 바깥쪽 링
-            ballRingPaint.color = baseColor
-            canvas.drawCircle(ball.x, ball.y, ball.radius + 12f, ballRingPaint)
-
-            // 상태 텍스트
-            val tag = if (ball.isPredicted) "위치 예측" else if (ball.isStrikePredicted) "스트라이크" else "볼"
-            labelPaint.color = baseColor
-            canvas.drawText(tag, ball.x + ball.radius + 18f, ball.y + 10f, labelPaint)
+            if (ball.isPredicted || !ball.x.isFinite() || !ball.y.isFinite() ||
+                !ball.radius.isFinite() || ball.radius <= 0f) return@let
+            // Draw the ring outside the observed ball. Keep its image visible.
+            ballRingPaint.color = DetectionDisplay.color(ball.isStrikePredicted)
+            canvas.drawCircle(ball.x, ball.y, ball.radius + ballRingPaint.strokeWidth / 2f + 1f, ballRingPaint)
         }
     }
 }
