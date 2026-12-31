@@ -76,7 +76,7 @@ internal object CrashDiagnostics {
         try {
             val context = app ?: return
             val file = reportFile(context)
-            val entry = "\n${Date()} v6.1 API=${Build.VERSION.SDK_INT} $stage\n${detail.take(16000)}\n"
+            val entry = "\n${Date()} v6.2 API=${Build.VERSION.SDK_INT} $stage\n${detail.take(16000)}\n"
             val bytes = entry.toByteArray(Charsets.UTF_8)
             if (file.length() + bytes.size > MAX_BYTES) {
                 val prior = file.readBytes()
