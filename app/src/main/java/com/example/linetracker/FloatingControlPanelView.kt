@@ -16,6 +16,8 @@ class FloatingControlPanelView(
     private val onSwingYChanged: (Float) -> Unit,
     private val onLatencyChanged: (Long) -> Unit,
     private val onAutoSwingToggled: (Boolean) -> Unit,
+    private val onContactFirstChanged: (Boolean) -> Unit,
+    private val initialContactFirst: Boolean,
     private val onChooseSwingTarget: () -> Unit,
     private val onTimingFeedback: (Int) -> Unit,
     private val initialTargetY: Float,
@@ -155,7 +157,7 @@ class FloatingControlPanelView(
 
         // 자동 스윙 토글
         autoSwingSwitch = Switch(context).apply {
-            text = "자동 스윙 (스트라이크만)"
+            text = if (initialContactFirst) "자동 스윙" else "자동 스윙 (스트라이크만)"
             setTextColor(Color.WHITE)
             textSize = 12f
             isChecked = false
@@ -166,6 +168,16 @@ class FloatingControlPanelView(
             }
         }
         addView(autoSwingSwitch)
+        addView(Switch(context).apply {
+            text = "공 감지 우선 · 볼도 스윙"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isChecked = initialContactFirst
+            setOnCheckedChangeListener { _, checked ->
+                autoSwingSwitch.text = if (checked) "자동 스윙" else "자동 스윙 (스트라이크만)"
+                onContactFirstChanged(checked)
+            }
+        })
         addView(Button(context).apply {
             text = "타격 버튼 위치 설정"
             textSize = 11f
