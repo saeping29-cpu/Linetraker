@@ -75,14 +75,15 @@ class CaptureAndTrackService : Service() {
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
     private var targetY = 0.60f
     private var responseMs = 70L
-    private val latestSwingFrame = AtomicReference<Pair<Long, BallDetectionResult?>?>(null)
+    private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean)
+    private val latestSwingFrame = AtomicReference<SwingFrame?>(null)
     private val swingPostPending = AtomicBoolean(false)
     private val deliverSwing = object : Runnable {
         override fun run() {
             val frame = latestSwingFrame.getAndSet(null)
             swingPostPending.set(false)
             if (!closing && frame != null && isAutoSwingEnabled) {
-                swing.onFrame(frame.first, frame.second)
+                swing.onFrame(frame.time, frame.hit, frame.blocked)
                 if (!swing.isEnabled) disarmSwing()
             }
             if (!closing && latestSwingFrame.get() != null && swingPostPending.compareAndSet(false, true))
@@ -276,7 +277,18 @@ class CaptureAndTrackService : Service() {
                     modelNs += trackerEngine.lastModelNs
                     // Timing uses each processed frame before video encoding or overlay work.
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
-                        latestSwingFrame.set(now to detection)
+                        val blocked = trackerEngine.trajectoryBlocked
+                        // Preserve unconsumed observations over a miss. A scene
+                        // cut must reach the main thread before later frames.
+                        latestSwingFrame.updateAndGet { previous ->
+                            val recentObservation = previous != null && previous.hit != null &&
+                                now >= previous.time && now - previous.time <= PitchForecastModel.MAX_FRAME_AGE_MS
+                            when {
+                                previous?.blocked == true -> previous
+                                detection == null && !blocked && recentObservation -> previous
+                                else -> SwingFrame(now, detection, blocked)
+                            }
+                        }
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
                     }
                     if (recorder != null) {

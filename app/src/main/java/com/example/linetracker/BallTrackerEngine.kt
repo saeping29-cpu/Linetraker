@@ -30,7 +30,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var forestFailed = false
     private var consecutiveForestErrors = 0
     private val pitchForecast = PitchForecastModel()
-    val isForestActive: Boolean get() = forest != null
+    val isForestActive: Boolean get() = forest != null && !forestFailed
+    val trajectoryBlocked: Boolean get() = forestFailed || (forest?.isTrajectoryBlocked() ?: true)
     val roiRatio = DetectionRegion.bounds()
     var strikeZoneRatio = RectF(0.45f, 0.41f, 0.55f, 0.63f)
     var swingTriggerYRatio = 0.60f

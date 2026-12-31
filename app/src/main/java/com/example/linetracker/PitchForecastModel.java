@@ -7,7 +7,9 @@ import java.util.Arrays;
 /** Timing/trajectory only. All inputs are measured ball positions from the unchanged detector. */
 public final class PitchForecastModel {
     public enum Call { STRIKE, BALL, UNCERTAIN }
-    public static final long MAX_FRAME_AGE_MS=65;
+    // Allow a bounded processing delay; the deadline policy still rejects
+    // gestures after the crossing or outside its 24 ms late window.
+    public static final long MAX_FRAME_AGE_MS=90;
     private static final long MAX_GAP=110, NEW_PITCH_GAP=500, WINDOW=210;
     private static final int MAX_POINTS=7;
     private final ArrayDeque<Point> points=new ArrayDeque<>();
@@ -355,3 +357,4 @@ public final class PitchForecastModel {
             v/100,q/5000,a.size(),classify(lateral.x,lateral.uncertainty,left,right),false);
     }
 }
+

@@ -7,6 +7,13 @@ public final class SwingDeadline {
     public static long due(PitchForecastModel.Forecast f,long latency){
         return f.crossingMs-Math.max(0,Math.min(150,latency));
     }
+    /** A single missing observation may keep an existing reservation only
+     * while its last measured forecast is still eligible. Scene cuts never bridge. */
+    public static boolean canBridgeMissing(PitchForecastModel.Forecast f,long now,long latency,boolean blocked){
+        if(blocked)return false;
+        Action a=decide(f,now,latency);
+        return a==Action.WAIT || a==Action.FIRE;
+    }
     public static Action decide(PitchForecastModel.Forecast f,long now,long latency){
         if(f==null||f.call!=PitchForecastModel.Call.STRIKE)return Action.NO_STRIKE;
         if(f.crossed||now<f.observedAtMs||now-f.observedAtMs>PitchForecastModel.MAX_FRAME_AGE_MS
@@ -14,3 +21,4 @@ public final class SwingDeadline {
         return now>=due(f,latency)?Action.FIRE:Action.WAIT;
     }
 }
+

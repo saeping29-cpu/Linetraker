@@ -264,6 +264,7 @@ class FloatingControlPanelView(
                 val forecast = result.forecast
                 val verdict = when {
                     result.isPredicted -> "위치 예측 중"
+                    forecast?.crossed == true && forecast.call == PitchForecastModel.Call.STRIKE -> "스트라이크 통과"
                     forecast?.call == PitchForecastModel.Call.STRIKE -> "예상 스트라이크"
                     forecast?.call == PitchForecastModel.Call.BALL -> "예상 볼"
                     result.observations.isNotEmpty() -> "판정 대기"

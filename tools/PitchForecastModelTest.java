@@ -14,6 +14,11 @@ public final class PitchForecastModelTest {
         check(f!=null && f.call==PitchForecastModel.Call.STRIKE,"central strike forecast");
         check(Math.abs(f.crossingMs-1115)<=1 && Math.abs(f.crossingX-79.2)<.5,"linear crossing");
         check(SwingDeadline.decide(f,1055,30)==SwingDeadline.Action.WAIT,"schedule before deadline");
+        check(SwingDeadline.canBridgeMissing(f,1060,30,false),"brief miss preserves reservation");
+        check(SwingDeadline.canBridgeMissing(f,1085,30,false),"due strike can dispatch across brief miss");
+        check(!SwingDeadline.canBridgeMissing(f,1060,30,true),"scene changes cancel reservation");
+        check(!SwingDeadline.canBridgeMissing(f,1141,30,false),"stale or passed crossing cannot bridge");
+        check(!SwingDeadline.canBridgeMissing(null,1060,30,false),"no forecast cannot bridge");
         check(SwingDeadline.decide(f,1085,30)==SwingDeadline.Action.FIRE,"fire on deadline");
         check(SwingDeadline.decide(f,1100,30)==SwingDeadline.Action.FIRE,"bounded late fallback");
         check(SwingDeadline.decide(f,1110,30)==SwingDeadline.Action.EXPIRED,"late beyond window");
@@ -89,3 +94,4 @@ public final class PitchForecastModelTest {
         System.out.println("PitchForecastModelTest PASS: linear, acceleration, balls, strikes, uncertainty, freshness, late guard, pitch identity");
     }
 }
+

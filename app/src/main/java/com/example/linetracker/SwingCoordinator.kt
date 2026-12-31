@@ -33,6 +33,9 @@ class SwingCoordinator(
     private var lastDispatchAt = -1L
     private var rated = true
     private var lastStatus = ""
+    private var lastScheduledPitch = -1L
+    private var lastCrossedPitch = -1L
+    private val diagnosticTimes = HashMap<String, Long>()
     private var closed = false
     private val fire = Runnable { dispatch() }
 
@@ -56,6 +59,14 @@ class SwingCoordinator(
             Log.w("SwingTiming", "진단 저장 실패", e)
         } }
     }
+    private fun diagnostic(kind: String, detail: String, due: Long = -1, crossing: Long = -1) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = diagnosticTimes[kind] ?: -1L
+        if (previous < 0 || now - previous >= 2000) {
+            diagnosticTimes[kind] = now
+            event(kind, detail, due, crossing)
+        }
+    }
     fun hasTarget(): Boolean = prefs.contains("x") && prefs.contains("y") &&
         !prefs.getString("package", null).isNullOrBlank()
     fun saveTarget(x: Float, y: Float, pkg: String) {
@@ -73,6 +84,7 @@ class SwingCoordinator(
         val service = AutoSwingAccessibilityService.instance
         val pkg = prefs.getString("package", null)
         if (!hasTarget() || service == null || pkg == null || service.foregroundPackage != pkg) {
+            diagnostic("arm_rejected", "target=${hasTarget()}; accessibility=${service != null}; game_match=${pkg != null && service?.foregroundPackage == pkg}")
             report("게임에서 버튼 위치와 접근성을 확인하세요")
             return false
         }
@@ -100,12 +112,12 @@ class SwingCoordinator(
         scheduledAt = -1
         decision = null
     }
-    fun onFrame(t: Long, hit: BallDetectionResult?) {
+    fun onFrame(t: Long, hit: BallDetectionResult?, blocked: Boolean) {
         if (!enabled || t < enabledAt || closed) return
         val now = SystemClock.elapsedRealtime()
         if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
             cancel()
-            if (lastStatus != "프레임 처리 지연 · 대기") event("stale_frame", "capture_to_decision_ms=${now-t}")
+            diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
             report("프레임 처리 지연 · 대기")
             return
         }
@@ -113,14 +125,33 @@ class SwingCoordinator(
         if (pkg == null || AutoSwingAccessibilityService.instance?.foregroundPackage != pkg) {
             setEnabled(false); report("대상 게임 변경 · 자동 타격 해제"); return
         }
-        if (hit == null || hit.isPredicted) {
+        if (blocked) {
             cancel()
+            diagnostic("scene_blocked", "camera_or_scene_changed")
             return
         }
+        if (hit == null) {
+            val pending = decision
+            if (SwingDeadline.canBridgeMissing(pending, now, latency, false)) {
+                // Keep the last measured strike reservation across a short miss.
+                // dispatch() rechecks freshness, package and deadline.
+                if (SwingDeadline.decide(pending, now, latency) == SwingDeadline.Action.FIRE) {
+                    main.removeCallbacks(fire)
+                    dispatch()
+                }
+            } else {
+                cancel()
+                diagnostic("no_detection", "capture_to_decision_ms=${now-t}")
+            }
+            return
+        }
+        if (hit.isPredicted) { cancel(); return }
         val d = hit.forecast
         // Predictions are computed on the vision thread from every measured frame.
         if (d == null || d.firstMs < enabledAt || kotlin.math.abs(hit.predictedImpactY / height - targetY) > .002f) {
             cancel()
+            if (d == null) diagnostic("no_forecast", "score=${hit.confidence}; frame_age_ms=${now-t}")
+            else diagnostic("forecast_not_ready", "first_ms=${d.firstMs}; enabled_ms=$enabledAt")
             if (lastAttemptAt < 0 || now-lastAttemptAt > 600) report("공 궤적 관측 중")
             return
         }
@@ -128,8 +159,20 @@ class SwingCoordinator(
             cancel()
             return
         }
+        if (d.crossed) {
+            cancel()
+            if (d.call == PitchForecastModel.Call.STRIKE && d.pitchId != lastCrossedPitch &&
+                d.pitchId != lastAttemptPitch) {
+                lastCrossedPitch = d.pitchId
+                event("strike_seen_after_crossing", "타격 기준선 통과 후 스트라이크 확인", crossing = d.crossingMs)
+                report("스트라이크 통과 · 사전 예측 늦음")
+            }
+            return
+        }
         if (d.call != PitchForecastModel.Call.STRIKE) {
             cancel()
+            diagnostic(if (d.call == PitchForecastModel.Call.BALL) "forecast_ball" else "forecast_uncertain",
+                "crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}")
             report(if (d.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
             return
         }
@@ -155,6 +198,10 @@ class SwingCoordinator(
             }
             SwingDeadline.Action.WAIT -> {
                 decision = d
+                if (lastScheduledPitch != d.pitchId) {
+                    lastScheduledPitch = d.pitchId
+                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; response_ms=$latency", due, d.crossingMs)
+                }
                 if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
                     main.removeCallbacks(fire)
                     scheduledAt = due
@@ -225,3 +272,4 @@ class SwingCoordinator(
         io.shutdown()
     }
 }
+
