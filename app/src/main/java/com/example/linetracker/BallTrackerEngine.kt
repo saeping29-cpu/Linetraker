@@ -10,11 +10,14 @@ import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.abs
 
+data class ObservedBall(val timeMs: Long, val roiX: Float, val roiY: Float, val score: Double)
+
 data class BallDetectionResult(
     val x: Float, val y: Float, val radius: Float,
     val isStrikePredicted: Boolean,
     val predictedImpactX: Float, val predictedImpactY: Float,
-    val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false
+    val shouldTriggerSwing: Boolean, val isPredicted: Boolean = false, val confidence: Double = 0.0,
+    val observations: List<ObservedBall> = emptyList()
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -70,9 +73,12 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     hit.x <= screenWidth * strikeZoneRatio.right &&
                     hit.y >= screenHeight * strikeZoneRatio.top &&
                     hit.y <= screenHeight * strikeZoneRatio.bottom
-                // Experimental model is observation-only. Do not trigger automatic swings.
+                // Keep the displayed location observed. Timing is handled separately.
                 return BallDetectionResult(hit.x, hit.y, 4f * screenWidth / 960f,
-                    inside, hit.x, hit.y, false, false)
+                    inside, hit.x, hit.y, false, false, hit.score,
+                    hit.observedTimes.indices.map { i ->
+                        ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
+                    })
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed; restart tracking to retry", e)
                 detector.reset()
