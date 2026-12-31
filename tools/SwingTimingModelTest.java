@@ -27,6 +27,10 @@ public final class SwingTimingModelTest {
         m.reset();
         feed(m,4000,70,140,20); feed(m,4025,72,155,20);
         check(feed(m,4200,74,170,20)==null,"stale gap");
+        check(SwingTimingModel.adjustedLatency(70,-1)==65,"early feedback");
+        check(SwingTimingModel.adjustedLatency(70,1)==75,"late feedback");
+        check(SwingTimingModel.adjustedLatency(0,-1)==0,"latency lower bound");
+        check(SwingTimingModel.adjustedLatency(150,1)==150,"latency upper bound");
         System.out.println("Swing timing tests passed");
     }
 }
