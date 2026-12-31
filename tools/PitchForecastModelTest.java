@@ -50,6 +50,26 @@ public final class PitchForecastModelTest {
         m.reset();
         feed(m,9000,70,100);feed(m,9025,72,120);check(feed(m,9050,74,95)==null,"direction reversal");
         check(m.observe(9080,Double.NaN,110,.9,L,R,Y)==null,"nonfinite measurement");
+        // Lateral curvature is evaluated from observed coordinates only.
+        m.reset();
+        for(int i=0;i<7;i++){
+            double y=105+12*i,dy=y-105;
+            f=m.observe(1000+22*i,65+.20*dy+.003*dy*dy,y,.9,L,R,Y);
+        }
+        double curvedTruth=65+.20*89+.003*89*89;
+        check(f!=null && Math.abs(f.crossingX-curvedTruth)<3,"curved lateral trajectory");
+        m.reset();
+        for(int i=0;i<7;i++){
+            double y=105+12*i,dy=y-105;
+            f=m.observe(1000+22*i,65+.20*dy+(i==2?10:0),y,.9,L,R,Y);
+        }
+        check(f!=null && Math.abs(f.crossingX-(65+.20*89))<3,"single lateral outlier");
+        m.reset();
+        for(int i=0;i<7;i++){
+            double y=105+12*i;
+            f=m.observe(1000+22*i,122,y,.9,L,R,Y);
+        }
+        check(f!=null && f.call==PitchForecastModel.Call.UNCERTAIN,"boundary remains uncertain");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.BALL)==0xff00ff00,"green ball");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.STRIKE)==0xffffff00,"yellow strike");
         check(DetectionDisplay.forecastColor(PitchForecastModel.Call.UNCERTAIN)==0xffffffff,"white unknown");
