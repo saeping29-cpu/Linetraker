@@ -23,6 +23,19 @@ public class AdaptiveTimingTest {
       "consistent actual point keeps prior deadline");
   check(!SwingDeadline.canBridgeMeasured(forecast,3065,70,3060,100,136,75,124),
       "contradictory measurement cancels");
+  var irregular=new PitchForecastModel();
+  irregular.observe(4000,75,112,.85,29,124,194);
+  irregular.observe(4054,73,118,.85,29,124,194);
+  irregular.observe(4147,71,127,.85,29,124,194);
+  irregular.observe(4200,67,145,.85,29,124,194);
+  var rapid=irregular.earlyFallback(4200,29,124,194);
+  check(rapid!=null&&rapid.etaMs>=70&&rapid.etaMs<=105,"coherent irregular acceleration ETA");
+  irregular.reset();
+  irregular.observe(4000,75,112,.85,29,124,194);
+  irregular.observe(4054,73,118,.85,29,124,194);
+  irregular.observe(4147,71,127,.85,29,124,194);
+  irregular.observe(4200,130,145,.85,29,124,194);
+  check(irregular.earlyFallback(4200,29,124,194)==null,"inconsistent acceleration rejected");
   var learn=new SwingTimingModel.AdaptiveResponse();
   check(learn.effective(70,.9)==70,"initial delay");
   learn.rate(70,.9,1);check(learn.effective(70,.9)==74,"late moves input earlier");

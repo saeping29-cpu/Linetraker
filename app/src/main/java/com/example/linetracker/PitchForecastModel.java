@@ -411,6 +411,25 @@ public final class PitchForecastModel {
     }
     /** Conservative early fallback using only measured samples of the current release.
      * It is called only if the full fit has not produced a forecast. */
+    /** A late speed-up can look like an outlier after an irregular cadence.
+     * Require four genuine samples, stable earlier motion and a coherent
+     * displacement direction before using this alternative early estimate. */
+    private static double irregularAcceleration(Point a,Point b,Point c,Point d,double target){
+        long t0=b.t-a.t,t1=c.t-b.t,t2=d.t-c.t;
+        if(t0<30||t1<30||t2<30||t0>110||t1>110||t2>110||
+            Math.max(t1,t2)<70||d.score<.60||d.y>=target)return Double.NaN;
+        double v0=(b.y-a.y)/t0,v1=(c.y-b.y)/t1,v2=(d.y-c.y)/t2;
+        if(v0<.05||v1<.05||v2<.14||v2>2.5||v1/v0<.55||v1/v0>1.8||
+            v2/v1<1.3||v2/v1>3.8||c.y-a.y<9)return Double.NaN;
+        double dx0=c.x-a.x,dy0=c.y-a.y,dx1=d.x-c.x,dy1=d.y-c.y;
+        double cos=(dx0*dx1+dy0*dy1)/Math.max(1e-6,Math.hypot(dx0,dy0)*Math.hypot(dx1,dy1));
+        if(cos<.90 || Math.abs(dx0/dy0-dx1/dy1)>.40)return Double.NaN;
+        double accel=2*(v2-v1)/(t1+t2);
+        if(accel<.0008||accel>.025)return Double.NaN;
+        double v=v2+accel*t2*.5,dist=target-d.y;
+        double eta=2*dist/(v+Math.sqrt(v*v+2*accel*dist));
+        return Double.isFinite(eta)&&eta>=8&&eta<=150&&dist<=(d.y-a.y)*1.75?eta:Double.NaN;
+    }
     public Forecast earlyFallback(long now,double left,double right,double target) {
         if(now!=lastSeen || points.size()<3 || observedCrossing!=null ||
            !Double.isFinite(left)||!Double.isFinite(right)||left>=right||!Double.isFinite(target))return null;
@@ -426,18 +445,25 @@ public final class PitchForecastModel {
             if(i>0 && (q.y<=p.get(i-1).y || q.t-p.get(i-1).t<8))return null;
         }
         VerticalFit fit=verticalFit(t,ys,w,1);
-        if(fit==null||fit.b[1]<12||fit.b[1]>300)return null;
-        double residual=Math.sqrt(fit.loss),pos=fit.b[0],v=fit.b[1];
-        if(residual>Math.min(3,travel*.08)||Math.abs(pos-last.y)>3)return null;
-        // Verify the newest sample against the earlier samples.
+        double residual=fit==null?Double.POSITIVE_INFINITY:Math.sqrt(fit.loss);
         double[] prior=polynomial(t,ys,w,1,n-1);
-        if(prior==null||Math.abs(evaluate(prior,0)-last.y)>Math.max(2.5,travel*.12))return null;
-        double eta=100*(target-pos)/v;
+        boolean linear=fit!=null&&fit.b[1]>=12&&fit.b[1]<=300&&residual<=Math.min(3,travel*.08)&&
+            Math.abs(fit.b[0]-last.y)<=3&&prior!=null&&
+            Math.abs(evaluate(prior,0)-last.y)<=Math.max(2.5,travel*.12);
+        double eta=linear?100*(target-fit.b[0])/fit.b[1]:Double.NaN;
+        double v=linear?fit.b[1]:0;
+        boolean accelerated=false;
+        if((!Double.isFinite(eta)||eta<5||eta>160)&&n>=4){
+            eta=irregularAcceleration(p.get(n-4),p.get(n-3),p.get(n-2),last,target);
+            Point prev=p.get(n-2);
+            v=100*(last.y-prev.y)/(last.t-prev.t);
+            residual=4;accelerated=true;
+        }
         if(!Double.isFinite(eta)||eta<5||eta>160)return null;
         Lateral side=lateral(p,target,travel,now);
         if(side==null)return null;
         // Early extrapolation carries extra uncertainty at the plate.
-        double uncertainty=clamp(side.uncertainty+remaining*.08+residual,3,60);
+        double uncertainty=clamp(side.uncertainty+remaining*.08+residual+(accelerated?3:0),3,60);
         Call call=classify(side.x,uncertainty,left,right);
         return new Forecast(pitchId,first.t,now,now+Math.round(eta),target,side.x,
             uncertainty,eta,residual,v/100,0,n,call,false,side.x>=left&&side.x<=right,
@@ -474,6 +500,11 @@ public final class PitchForecastModel {
                 if(Math.abs(y-expected)>Math.max(7,Math.abs(step)*.65)){
                     boolean supported=shape!=null && shape.agrees(x-prev.x,y-prev.y) &&
                         y>expected && y<targetY && y-prev.y<=Math.max(12,step*2.8);
+                    if(!supported && points.size()>=3){
+                        Point older=it.next();
+                        supported=Double.isFinite(irregularAcceleration(older,prior,prev,
+                            new Point(t,x,y,score,shape),targetY));
+                    }
                     if(!supported)return null;
                     // Keep recent points; the robust fit still tests residuals below.
                 }
