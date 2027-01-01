@@ -99,7 +99,7 @@ class SwingCoordinator(
         }
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v13.0 strike_only; response_ms=$latency")
+        event("armed", "v14.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -235,7 +235,7 @@ class SwingCoordinator(
                     lastScheduledPitch = d.pitchId
                     event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${plan.inputDelayMs}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
                 }
-                if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
+                if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 1) {
                     main.removeCallbacks(fire)
                     scheduledAt = due
                     main.postDelayed(fire, (due-SystemClock.elapsedRealtime()).coerceAtLeast(0))

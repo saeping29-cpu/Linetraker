@@ -14,6 +14,8 @@ class BallOverlayHudView(context: Context) : View(context) {
     var swingTriggerYRatio = 0.60f
 
     private var currentDetection: BallDetectionResult? = null
+    private var displayRadius = 0f
+    private var lastRadiusAt = 0L
 
     private val roiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.CYAN
@@ -37,12 +39,19 @@ class BallOverlayHudView(context: Context) : View(context) {
 
     private val ballRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 1.5f
     }
 
     fun updateDetection(result: BallDetectionResult?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val previous = currentDetection
+        displayRadius = if (result == null || previous == null || now-lastRadiusAt > 70 ||
+            kotlin.math.hypot((result.x-previous.x).toDouble(), (result.y-previous.y).toDouble()) > 20)
+            result?.radius ?: 0f
+        else 0.7f*result.radius + 0.3f*displayRadius
+        lastRadiusAt = now
         currentDetection = result
-        postInvalidate()
+        postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -73,7 +82,7 @@ class BallOverlayHudView(context: Context) : View(context) {
         currentDetection?.let { ball ->
             if (ball.isPredicted || !ball.x.isFinite() || !ball.y.isFinite() ||
                 !ball.radius.isFinite() || ball.radius <= 0f) return@let
-            // Draw the ring outside the observed ball. Keep its image visible.
+            // Place the stroke inside the estimated boundary.
             val guessCall = ball.guess?.takeIf {
                 it.valid(android.os.SystemClock.elapsedRealtime()) && it.matches(ball.forecast)
             }?.call
@@ -82,7 +91,7 @@ class BallOverlayHudView(context: Context) : View(context) {
             else if (ball.observations.isNotEmpty())
                 DetectionDisplay.forecastColor(ball.forecast?.call)
             else DetectionDisplay.color(ball.isStrikePredicted)
-            canvas.drawCircle(ball.x, ball.y, ball.radius + ballRingPaint.strokeWidth / 2f + 1f, ballRingPaint)
+            canvas.drawCircle(ball.x, ball.y, (displayRadius - ballRingPaint.strokeWidth / 2f).coerceAtLeast(1f), ballRingPaint)
         }
     }
 }

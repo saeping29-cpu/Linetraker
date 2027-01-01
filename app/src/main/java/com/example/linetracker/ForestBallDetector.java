@@ -34,6 +34,8 @@ public final class ForestBallDetector {
     private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final GameGuessHitDetector guessDetector=new GameGuessHitDetector();
     private final BallRingRadius ringRadius=new BallRingRadius();
+    private final NativeBallRadius nativeRadius=new NativeBallRadius();
+    private final byte[] radiusPatch=new byte[81*81*4];
     private final BallStreak streak=new BallStreak();
     private final Mat scaled=new Mat(),image=new Mat(),gray=new Mat(),fl=new Mat(),base=new Mat(),blur=new Mat(),
         diff=new Mat(),dog=new Mat(),motion=new Mat(),motionRank=new Mat(),dilated=new Mat(),
@@ -228,8 +230,20 @@ public final class ForestBallDetector {
         float rx=hit.x,ry=hit.y;
         modelNs=System.nanoTime()-modelStart;
         remember(now);
-        float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
-            Math.max((right-left)/(float)W,(bottom-top)/(float)H);
+        float sx=left+rx*(right-left)/(float)W,sy=top+ry*(bottom-top)/(float)H;
+        float hint=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
+            Math.min((right-left)/(float)W,(bottom-top)/(float)H);
+        float radius=Math.max(2,Math.min(32,hint*.70f));
+        // Read only a small native-resolution patch. Timing and detector coordinates stay unchanged.
+        int px=Math.round(sx)-40,py=Math.round(sy)-40;
+        if(px>=0 && py>=0 && px+81<=rgba.cols() && py+81<=rgba.rows()){
+            Mat patch=new Mat(rgba,new Rect(px,py,81,81));
+            try {
+                patch.get(0,0,radiusPatch);
+                double measured=nativeRadius.estimate(radiusPatch,81,81,sx-px,sy-py,radius);
+                if(Double.isFinite(measured))radius=(float)measured;
+            } finally {patch.release();}
+        }
         return new Detection(left+rx*(right-left)/(float)W,top+ry*(bottom-top)/(float)H,
             radius,release!=null?release.id:0,points,release!=null?streak.measure(pixels,W,H,hit.x,hit.y):null,rx,ry);
     }

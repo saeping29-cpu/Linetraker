@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "13.0-track-recovery"
+        versionCode = 21
+        versionName = "14.0-native-ring"
     }
 
     buildTypes {

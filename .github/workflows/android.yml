@@ -93,6 +93,11 @@ jobs:
           mkdir -p /tmp/enhancement-tests
           javac -d /tmp/enhancement-tests app/src/main/java/com/example/linetracker/{FrameCaptureClock,BallTrackletSelector,TentativeBallSelector}.java tools/EnhancementTest.java
           java -cp /tmp/enhancement-tests com.example.linetracker.EnhancementTest
+      - name: Test native ball radius
+        run: |
+          mkdir -p /tmp/native-radius-tests
+          javac -d /tmp/native-radius-tests app/src/main/java/com/example/linetracker/NativeBallRadius.java tools/NativeBallRadiusTest.java
+          java -cp /tmp/native-radius-tests com.example.linetracker.NativeBallRadiusTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |
