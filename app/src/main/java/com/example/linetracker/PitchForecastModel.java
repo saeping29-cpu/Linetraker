@@ -257,6 +257,20 @@ public final class PitchForecastModel {
         }
         return new VerticalFit(b,loss/Math.max(sw,1e-6));
     }
+    /** Compare the two models on the newest two held-out observations. */
+    private static boolean linearWinsValidation(double[] time,double[] y,double[] weights) {
+        int n=time.length,train=n-2;
+        if(train<4)return false;
+        double[] t=Arrays.copyOf(time,train),h=Arrays.copyOf(y,train),w=Arrays.copyOf(weights,train);
+        double[] line=polynomial(t,h,w,1,-1),curve=polynomial(t,h,w,2,-1);
+        if(line==null || curve==null)return false;
+        double el=0,ec=0;
+        for(int i=train;i<n;i++){
+            el+=Math.min(64,sq(evaluate(line,time[i])-y[i]));
+            ec+=Math.min(64,sq(evaluate(curve,time[i])-y[i]));
+        }
+        return el+0.5<ec*.50;
+    }
     private static boolean forwardFit(VerticalFit fit,double firstU,double target) {
         if(fit==null)return false;
         double pos=fit.b[0],v=fit.b[1],q=fit.b.length>2?fit.b[2]:0;
@@ -505,6 +519,13 @@ public final class PitchForecastModel {
         if(err>Math.max(3,travel*.10))return null;
         double distance=targetY-pos;
         double eta=100*2*distance/(v+Math.sqrt(v*v+4*q*distance));
+        // A two-frame holdout can warn about an unstable quadratic. Limit
+        // any correction to 4 ms because both models share the same samples.
+        if(fit!=line && n>=6 && linearWinsValidation(times,heights,weights) &&
+            forwardFit(line,times[0],targetY)){
+            double linearEta=100*(targetY-line.b[0])/line.b[1];
+            eta+=clamp(linearEta-eta,-4,4);
+        }
         if(n>=3 && y<targetY){
             Point p0=a.get(n-3),p1=a.get(n-2),p2=a.get(n-1);
             double local=ApproachTiming.acceleratedEta(p0.t,p0.y,p1.t,p1.y,p2.t,p2.y,targetY);

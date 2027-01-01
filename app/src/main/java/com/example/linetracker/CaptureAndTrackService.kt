@@ -79,6 +79,7 @@ class CaptureAndTrackService : Service() {
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
     private var targetY = 0.60f
     private val responseCalibration = SwingTimingModel.ResponseCalibration()
+    private val captureClock = FrameCaptureClock()
     private var responseMs = 70L
     private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean,
         val guess: GameGuessHitDetector.Reading?)
@@ -186,7 +187,7 @@ class CaptureAndTrackService : Service() {
             onToggleTracking = { active ->
                 if (!active) disarmSwing()
                 isTrackingActive = false
-                visionHandler.post { trackerEngine.reset() }
+                visionHandler.post { captureClock.reset(); trackerEngine.reset() }
                 hudView.updateDetection(null)
                 hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
                 isTrackingActive = active
@@ -270,6 +271,7 @@ class CaptureAndTrackService : Service() {
                 if (closing || !isTrackingActive) return@setOnImageAvailableListener
 
                 val now = SystemClock.elapsedRealtime()
+                val capturedAt = captureClock.captureMs(image.timestamp, System.nanoTime(), now)
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 require(buffer.isDirect && FrameInputLayout.fits(screenWidth, screenHeight,
@@ -281,25 +283,25 @@ class CaptureAndTrackService : Service() {
 
                 val result = try {
                     val analysisStart = SystemClock.elapsedRealtimeNanos()
-                    val detection = trackerEngine.processFrame(rgbaMat, now)
-                    results.frame(rgbaMat, now, detection)
+                    val detection = trackerEngine.processFrame(rgbaMat, capturedAt)
+                    results.frame(rgbaMat, capturedAt, detection)
                     analysisNs += SystemClock.elapsedRealtimeNanos() - analysisStart
                     blurNs += trackerEngine.lastBlurNs
                     modelNs += trackerEngine.lastModelNs
                     // Timing uses each processed frame before video encoding or overlay work.
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
                         val blocked = trackerEngine.trajectoryBlocked
-                        val guess = trackerEngine.guessReading(now)
+                        val guess = trackerEngine.guessReading(capturedAt)
                         // Preserve unconsumed observations over a miss. A scene
                         // cut must reach the main thread before later frames.
                         latestSwingFrame.updateAndGet { previous ->
                             val recentObservation = previous != null && previous.hit != null &&
-                                now >= previous.time && now - previous.time <= PitchForecastModel.MAX_FRAME_AGE_MS
+                                capturedAt >= previous.time && capturedAt - previous.time <= PitchForecastModel.MAX_FRAME_AGE_MS
                             when {
                                 previous?.blocked == true -> previous
                                 detection == null && !blocked && recentObservation ->
                                     previous!!.copy(guess = guess)
-                                else -> SwingFrame(now, detection, blocked, guess)
+                                else -> SwingFrame(capturedAt, detection, blocked, guess)
                             }
                         }
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
@@ -331,7 +333,7 @@ class CaptureAndTrackService : Service() {
                 if (now - lastUi >= 100) {
                     lastUi = now
                     controlPanelView.updateTelemetry(result, trackerEngine.detectedStrikeZone, targetY,
-                        trackerEngine.guessReading(now))
+                        trackerEngine.guessReading(capturedAt))
                 }
 
             } catch (e: Exception) {

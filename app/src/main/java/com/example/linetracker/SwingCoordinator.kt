@@ -99,7 +99,7 @@ class SwingCoordinator(
         }
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v10.0 strike_only; response_ms=$latency")
+        event("armed", "v12.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }

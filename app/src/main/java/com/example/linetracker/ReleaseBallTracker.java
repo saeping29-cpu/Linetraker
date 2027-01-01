@@ -66,6 +66,12 @@ public final class ReleaseBallTracker {
             double cos=(ux*dx+uy*dy)/(u*d),speed=(d/dt)/(u/dt0);
             if(cos<.15 || speed<.25 || speed>6)return -1;
             penalty+=(1-Math.min(1,cos))*.12+Math.abs(Math.log(speed))*.015;
+            // Soft timestamp-aware association with the previous displacement.
+            // Bounded tolerance permits perspective acceleration and uneven sampling.
+            double ex=a.x+ux*dt/(double)dt0,ey=a.y+uy*dt/(double)dt0;
+            double residual=Math.hypot(c.x-ex,c.y-ey);
+            double tolerance=4+.45*d+.25*u*dt/(double)dt0;
+            penalty+=.08*Math.min(1,residual/tolerance);
         }
         return penalty;
     }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "11.0-auto-results"
+        versionCode = 19
+        versionName = "12.0-heatmap-timing"
     }
 
     buildTypes {

@@ -42,6 +42,7 @@ public final class ForestBallDetector {
         redLow=new Mat(),redHigh=new Mat(),redMask=new Mat();
     private final Mat[] work={scaled,image,gray,fl,base,blur,diff,dog,motion,motionRank,dilated,kernel,hsv,
         smallBase,smallBlur,sceneSmall,scenePrevious,sceneDelta,redLow,redHigh,redMask,cameraSmall};
+    private final double[] localScores=new double[9];
     private final float[] pixels=new float[N],dogValues=new float[N],
         motionValues=new float[N],rankValues=new float[N],dilatedValues=new float[N],
         feature=new float[BallFrameFeatures.N];
@@ -67,7 +68,7 @@ public final class ForestBallDetector {
         public final long[] observedTimes;
         public final float[] observedX,observedY;
         public final double[] observedScores;
-        Detection(float x,float y,float radius,long releaseId,List<BallTrackletSelector.Observation> points,BallStreak.Shape shape) {
+        Detection(float x,float y,float radius,long releaseId,List<BallTrackletSelector.Observation> points,BallStreak.Shape shape, float refinedX,float refinedY) {
             this.shape=shape;
             BallTrackletSelector.Observation p=points.get(points.size()-1);
             this.x=x;this.y=y;this.radius=radius;this.score=p.score;this.releaseId=releaseId;
@@ -77,6 +78,7 @@ public final class ForestBallDetector {
                 p=points.get(i);
                 observedTimes[i]=p.time;observedX[i]=p.x;observedY[i]=p.y;observedScores[i]=p.score;
             }
+            observedX[n-1]=refinedX;observedY[n-1]=refinedY;
         }
     }
     public ForestBallDetector(Context context,Handler handler) throws IOException {
@@ -215,18 +217,31 @@ public final class ForestBallDetector {
             double score=model.predict(feature);count++;
             if(score>=.20)candidates.add(new BallTrackletSelector.Observation(now,x,y,score));
         }
-        modelNs=System.nanoTime()-modelStart;
+
         ReleaseBallTracker.Result release=releaseTracker.select(candidates,zoneDetector.current(now),now);
         BallTrackletSelector.Observation fallback=selector.select(candidates,now,false,false);
-        remember(now);
-        if(release==null && releaseTracker.locked())return null;
-        if(release==null && fallback==null)return null;
+        if(release==null && (releaseTracker.locked() || fallback==null)){modelNs=System.nanoTime()-modelStart;remember(now);return null;}
         List<BallTrackletSelector.Observation> points=release!=null?release.points:Collections.singletonList(fallback);
         BallTrackletSelector.Observation hit=points.get(points.size()-1);
+        float rx=hit.x,ry=hit.y;
+        if(release!=null && hit.x>0 && hit.x<W-1 && hit.y>0 && hit.y<H-1){
+            int i=0;
+            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
+                if(dx==0 && dy==0)localScores[i++]=hit.score;
+                else {
+                    features.fill(feature,pixels,hsvValues,previous,previous2,dogValues,motionValues,hit.x+dx,hit.y+dy);
+                    localScores[i++]=model.predict(feature);
+                }
+            }
+            BallHeatmapRefiner.Center center=BallHeatmapRefiner.center(hit.x,hit.y,localScores);
+            rx=center.x;ry=center.y;
+        }
+        modelNs=System.nanoTime()-modelStart;
+        remember(now);
         float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*
             Math.max((right-left)/(float)W,(bottom-top)/(float)H);
-        return new Detection(left+hit.x*(right-left)/(float)W,top+hit.y*(bottom-top)/(float)H,
-            radius,release!=null?release.id:0,points,release!=null?streak.measure(pixels,W,H,hit.x,hit.y):null);
+        return new Detection(left+rx*(right-left)/(float)W,top+ry*(bottom-top)/(float)H,
+            radius,release!=null?release.id:0,points,release!=null?streak.measure(pixels,W,H,hit.x,hit.y):null,rx,ry);
     }
     public void reset(){history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
