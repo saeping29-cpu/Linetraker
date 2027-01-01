@@ -36,6 +36,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private var consecutiveForestErrors = 0
     private val pitchForecast = PitchForecastModel()
     private var activeReleaseId = -1L
+    var swingDetection: BallDetectionResult? = null
+        private set
     private var cachedPreview: PitchForecastModel.Preview? = null
     private var previewAt = -1L
     val isForestActive: Boolean get() = forest != null && !forestFailed
@@ -79,6 +81,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private val scale = (screenWidth / 960.0).coerceIn(0.5, 3.0)
 
     fun processFrame(rgbaFrame: Mat, timestampMs: Long): BallDetectionResult? {
+        swingDetection = null
         if (forestFailed) return null
         val detector = forest
         if (detector != null) {
@@ -100,6 +103,24 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         ((top + it.top * rh / 275.0) / screenHeight).toFloat(),
                         ((left + it.right * rw / 152.0) / screenWidth).toFloat(),
                         ((top + it.bottom * rh / 275.0) / screenHeight).toFloat())
+                }
+                val timingTrack = detector.timingRelease()
+                val timingLine = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
+                if (zone != null && timingTrack != null && !detector.isTrajectoryBlocked()) {
+                    val pts = timingTrack.points
+                    val target = timingLine.coerceIn(zone.top+3.0, zone.bottom-3.0)
+                    val raw = EarlyArrivalModel.estimate(timingTrack.id, pts,
+                        zone.left.toDouble(), zone.right.toDouble(), zone.top.toDouble(),
+                        target, detector.timingShape())
+                    val last = pts.last()
+                    // This is passed only to the scheduler, never to the overlay.
+                    swingDetection = BallDetectionResult(
+                        (left+last.x*rw/152.0).toFloat(), (top+last.y*rh/275.0).toFloat(), 0f,
+                        raw?.call == PitchForecastModel.Call.STRIKE, 0f, 0f, false,
+                        confidence=last.score, observations=pts.map {
+                            ObservedBall(it.time,it.x.toFloat(),it.y.toFloat(),it.score)
+                        }, forecast=raw, guess=detector.guessReading(timestampMs),
+                        releaseTracked=true, streak=detector.timingShape(), releaseTrackId=timingTrack.id)
                 }
                 if (hit == null) {
                     if (detector.isTrajectoryBlocked() || zone == null) {
@@ -153,6 +174,10 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     pitchForecast.reset()
                     activeReleaseId = -1
                 }
+                if (timingTrack != null && swingDetection?.releaseTrackId == hit.releaseId) {
+                    swingDetection = swingDetection?.copy(forecast = EarlyArrivalModel.select(
+                        swingDetection?.forecast, forecast, hit.releaseId, timingTrack.points))
+                }
                 val impactX = forecast?.let { (left + it.crossingX * rw / 152.0).toFloat() } ?: hit.x
                 val impactY = forecast?.let { (top + it.targetY * rh / 275.0).toFloat() } ?: hit.y
                 return BallDetectionResult(hit.x, hit.y, hit.radius,
@@ -163,6 +188,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0, hit.shape, hit.releaseId)
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
+                swingDetection = null
                 CrashDiagnostics.recoverable("forest_inference", e)
                 pitchForecast.reset()
                 detectedStrikeZone = null

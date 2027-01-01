@@ -31,6 +31,10 @@ public final class ForestBallDetector {
     private final BallFrameFeatures features=new BallFrameFeatures();
     private final TentativeBallSelector selector=new TentativeBallSelector();
     private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
+    private ReleaseBallTracker.Result timingRelease;
+    private BallStreak.Shape timingShape;
+    public ReleaseBallTracker.Result timingRelease(){return timingRelease;}
+    public BallStreak.Shape timingShape(){return timingShape;}
     private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final GameGuessHitDetector guessDetector=new GameGuessHitDetector();
     private final BallRingRadius ringRadius=new BallRingRadius();
@@ -161,7 +165,7 @@ public final class ForestBallDetector {
         return true;
     }
     public Detection detect(Mat rgba,int screenW,int screenH,long now) {
-        count=0;blurNs=modelNs=0;trajectoryBlocked=true;
+        count=0;blurNs=modelNs=0;trajectoryBlocked=true;timingRelease=null;timingShape=null;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH)return null;
         if(lastWidth!=screenW || lastHeight!=screenH){reset();lastWidth=screenW;lastHeight=screenH;}
         history.prune(now);
@@ -220,6 +224,11 @@ public final class ForestBallDetector {
         }
 
         ReleaseBallTracker.Result release=releaseTracker.select(candidates,zoneDetector.current(now),now);
+        timingRelease=release!=null?release:releaseTracker.tentative(now);
+        if(timingRelease!=null){
+            var pt=timingRelease.points.get(timingRelease.points.size()-1);
+            timingShape=streak.measure(pixels,W,H,pt.x,pt.y);
+        }
         BallTrackletSelector.Observation fallback=selector.select(candidates);
         // Tentative points are for display only and cannot drive a swing.
         if(release==null && fallback==null){modelNs=System.nanoTime()-modelStart;remember(now);return null;}
@@ -245,9 +254,9 @@ public final class ForestBallDetector {
             } finally {patch.release();}
         }
         return new Detection(left+rx*(right-left)/(float)W,top+ry*(bottom-top)/(float)H,
-            radius,release!=null?release.id:0,points,release!=null?streak.measure(pixels,W,H,hit.x,hit.y):null,rx,ry);
+            radius,release!=null?release.id:0,points,release!=null?timingShape:null,rx,ry);
     }
-    public void reset(){history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
+    public void reset(){timingRelease=null;timingShape=null;history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
 

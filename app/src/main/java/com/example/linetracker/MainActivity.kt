@@ -100,6 +100,10 @@ class MainActivity : AppCompatActivity() {
         layout.addView(btnAccessibility)
         layout.addView(btnStart)
         layout.addView(Button(this).apply {
+            text = "터치 입력 지연 테스트 (10회)"
+            setOnClickListener { startActivity(Intent(this@MainActivity, InputLatencyActivity::class.java)) }
+        })
+        layout.addView(Button(this).apply {
             text = "최근 오류 기록 저장"
             setOnClickListener {
                 if (CrashDiagnostics.reportFile(this@MainActivity).length() > 0) {

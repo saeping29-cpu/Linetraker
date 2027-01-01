@@ -85,6 +85,29 @@ public final class ReleaseBallTracker {
         while(pts.size()>MAX_POINTS || c.time-pts.get(0).time>210)pts.remove(0);
         return new Path(p.id,pts,Math.min(.4,p.penalty+extra),p.origin);
     }
+    /** A strictly gated two-point candidate for the timing path only. */
+    public Result tentative(long now) {
+        if(lockedId>=0)return null;
+        Path best=null;
+        for(Path p:paths){
+            if(p.last().time!=now||p.points.size()<2||p.confirmed())continue;
+            var a=p.points.get(p.points.size()-2);var b=p.last();
+            long dt=b.time-a.time;double dx=b.x-a.x,dy=b.y-a.y;
+            if(a.score<.65||b.score<.65||dt<12||dt>100||dy<5||
+                Math.abs(dx)>Math.max(5,dy*1.1)||dy/dt<.12)continue;
+            if(best==null||p.rank()>best.rank())best=p;
+        }
+        if(best==null)return null;
+        // Ambiguous separate hypotheses must wait for another observation.
+        for(Path p:paths){
+            if(p==best||p.id==best.id||p.last().time!=now||p.points.size()<2)continue;
+            var a=p.points.get(p.points.size()-2);var b=p.last();
+            if(a.score<.65||b.score<.65||b.y-a.y<5)continue;
+            if(p.rank()>=best.rank()-.12&&Math.hypot(b.x-best.last().x,b.y-best.last().y)>5)
+                return null;
+        }
+        return new Result(best);
+    }
     public Result select(List<BallTrackletSelector.Observation> candidates,
                          GameStrikeZoneDetector.Zone zone,long now){
         if(zone==null){reset();return null;}

@@ -127,7 +127,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v17.0 stable_reservation; response_ms=$latency")
+        event("armed", "v18.0 early_arrival; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -218,7 +218,11 @@ class SwingCoordinator(
             return
         }
         if (hit.isPredicted) { cancel("predicted_only"); return }
+        if (decision != null && hit.releaseTrackId > 0 && hit.releaseTrackId != pendingReleaseId) cancel("release_changed")
         val raw = hit.forecast
+        if (raw != null) event("timing_forecast",
+            "pitch_id=${raw.pitchId}; samples=${raw.samples}; call=${raw.call}; capture_to_decision_ms=${now-t}; eta_ms=${raw.etaMs.toInt()}; x_uncertainty=${raw.xUncertainty}",
+            crossing = raw.crossingMs)
         if (raw != null && !raw.crossed && raw.etaMs in 65.0..95.0 &&
             raw.pitchId != lastCalibrationSamplePitch && raw.rawStrikeProbability.isFinite()) {
             lastCalibrationSamplePitch = raw.pitchId
@@ -374,7 +378,7 @@ class SwingCoordinator(
         if (tapResult.accepted) {
             rated = false
             feedbackTicket=FeedbackTicket(d.pitchId,dispatchStart,d.crossingMs,timingSpeed(d),
-                d.samples>=3 && d.residual<=4 && d.xUncertainty<=12 && dispatchStart-d.observedAtMs<=65 && dispatchStart-due<=12)
+                d.samples>=4 && d.residual<=4 && d.xUncertainty<=12 && dispatchStart-d.observedAtMs<=65 && dispatchStart-due<=12)
         }
         event(if (tapResult.accepted) "dispatch" else "rejected",
             "pitch_id=${d.pitchId}; result=${tapResult.reason}; dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,timingSpeed(d))}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",

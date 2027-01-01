@@ -50,6 +50,11 @@ public final class PitchForecastModel {
             this.velocityY=velocityY;this.accelerationY=accelerationY;this.samples=samples;
             this.call=call;this.crossed=crossed;
         }
+        /** Stable identity for the independent swing path. */
+        public Forecast withPitchId(long id) {
+            return new Forecast(id,firstMs,observedAtMs,crossingMs,targetY,crossingX,xUncertainty,
+                etaMs,residual,velocityY,accelerationY,samples,call,crossed,centerInZone,rawStrikeProbability);
+        }
         /** Preserve the observation timestamp when adjusting only the predicted crossing. */
         public Forecast withCrossing(long crossing) {
             return new Forecast(pitchId,firstMs,observedAtMs,crossing,targetY,crossingX,

@@ -24,7 +24,9 @@ class AutoSwingAccessibilityService : AccessibilityService() {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         // Overlay views belong to this app. An actual activity change still disarms targeting.
-        if (pkg == packageName && event.className?.toString()?.contains("MainActivity") != true) return
+        if (pkg == packageName && event.className?.toString()?.let {
+                it.endsWith(".MainActivity") || it.endsWith(".InputLatencyActivity")
+            } != true) return
         foregroundPackage = pkg
     }
     override fun onInterrupt() { foregroundPackage = null }

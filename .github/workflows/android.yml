@@ -115,6 +115,14 @@ jobs:
           J=app/src/main/java/com/example/linetracker
           javac -d /tmp/adaptive-tests "$J"/{SwingTimingModel,BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker,PitchForecastModel,ApproachTiming,RobustLineFit,BallStreak,SwingDeadline}.java tools/AdaptiveTimingTest.java
           java -cp /tmp/adaptive-tests com.example.linetracker.AdaptiveTimingTest
+      - name: Test early measured arrival and replay
+        run: |
+          mkdir -p /tmp/early-tests
+          J=app/src/main/java/com/example/linetracker
+          javac -d /tmp/early-tests "$J"/{PitchForecastModel,EarlyArrivalModel,ReleaseBallTracker,BallTrackletSelector,GameStrikeZoneDetector,RobustLineFit,ApproachTiming,BallStreak,SwingDeadline,StrikeDecisionPolicy,ProbabilityCalibration,GameGuessHitDetector,CrossingStabilizer}.java tools/{EarlyArrivalModelTest,SwingTimingSimulation,ActualClipReplay,PerspectiveExperiment,TwoPointTiming}.java
+          java -cp /tmp/early-tests com.example.linetracker.EarlyArrivalModelTest
+          java -cp /tmp/early-tests com.example.linetracker.ActualClipReplay
+          java -cp /tmp/early-tests com.example.linetracker.SwingTimingSimulation 812934
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |

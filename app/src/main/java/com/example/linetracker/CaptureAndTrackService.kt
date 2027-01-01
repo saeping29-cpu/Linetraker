@@ -298,6 +298,7 @@ class CaptureAndTrackService : Service() {
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
                         val blocked = trackerEngine.trajectoryBlocked || trackerEngine.detectedStrikeZone == null
                         val guess = trackerEngine.guessReading(capturedAt)
+                        val timingHit = trackerEngine.swingDetection
                         // Preserve unconsumed observations over a miss. A scene
                         // cut must reach the main thread before later frames.
                         latestSwingFrame.updateAndGet { previous ->
@@ -305,9 +306,9 @@ class CaptureAndTrackService : Service() {
                                 capturedAt >= previous.time && capturedAt - previous.time <= PitchForecastModel.MAX_FRAME_AGE_MS
                             when {
                                 previous?.blocked == true -> previous
-                                detection == null && !blocked && recentObservation ->
+                                timingHit == null && !blocked && recentObservation ->
                                     previous!!.copy(guess = guess)
-                                else -> SwingFrame(capturedAt, detection, blocked, guess)
+                                else -> SwingFrame(capturedAt, timingHit, blocked, guess)
                             }
                         }
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)

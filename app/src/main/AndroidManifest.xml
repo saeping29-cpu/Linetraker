@@ -26,6 +26,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".InputLatencyActivity" android:exported="false" android:screenOrientation="landscape" />
+
         <!-- 화면 캡처 + OpenCV 분석 + 오버레이 제어 서비스 -->
         <service
             android:name=".CaptureAndTrackService"
