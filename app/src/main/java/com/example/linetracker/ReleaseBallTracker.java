@@ -82,7 +82,7 @@ public final class ReleaseBallTracker {
     private static Path extend(Path p,BallTrackletSelector.Observation c,double extra){
         ArrayList<BallTrackletSelector.Observation> pts=new ArrayList<>(p.points);
         pts.add(c);
-        while(pts.size()>MAX_POINTS || c.time-pts.get(0).time>260)pts.remove(0);
+        while(pts.size()>MAX_POINTS || c.time-pts.get(0).time>210)pts.remove(0);
         return new Path(p.id,pts,Math.min(.4,p.penalty+extra),p.origin);
     }
     public Result select(List<BallTrackletSelector.Observation> candidates,
@@ -130,12 +130,19 @@ public final class ReleaseBallTracker {
             if(kept.size()>=MAX_PATHS)break;
         }
         paths=kept;
-        Path best=null;
+        Path best=null, alternative=null;
         for(Path p:paths){
             if(p.last().time!=now || !p.confirmed())continue;
-            if(lockedId>=0 && p.id!=lockedId)continue;
+            if(lockedId>=0 && p.id!=lockedId){
+                if(alternative==null||p.rank()>alternative.rank())alternative=p;
+                continue;
+            }
             if(best==null || p.rank()>best.rank())best=p;
         }
+        // Recovery must not starve a new, independently confirmed release.
+        // After the original 70ms window, prefer that alternative if the
+        // old lock has been unobserved beyond the original continuity window.
+        if(alternative!=null && now-lastLocked>MAX_GAP_MS)best=alternative;
         if(best==null)return null;
         lockedId=best.id;lastLocked=now;
         return new Result(best);

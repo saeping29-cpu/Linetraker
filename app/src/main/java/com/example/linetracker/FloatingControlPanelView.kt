@@ -26,7 +26,11 @@ class FloatingControlPanelView(
     private val onCloseRequested: () -> Unit
 ) : LinearLayout(context) {
 
-    private val resultActions = LinearLayout(context).apply { orientation = VERTICAL; visibility = GONE }
+    private val resultActions = LinearLayout(context).apply { orientation = VERTICAL }
+    private val resultScroll = ScrollView(context).apply {
+        visibility = GONE
+        addView(resultActions)
+    }
     private var isTracking = true
     private var isAutoSwingEnabled = false
     private val statusDot: TextView
@@ -221,10 +225,10 @@ class FloatingControlPanelView(
 
         val resultButton = Button(context).apply {
             text = "자동 학습 데이터"
-            setOnClickListener { resultActions.visibility = if(resultActions.visibility == VISIBLE) GONE else VISIBLE }
+            setOnClickListener { resultScroll.visibility = if(resultScroll.visibility == VISIBLE) GONE else VISIBLE }
         }
         addView(resultButton)
-        addView(resultActions)
+        addView(resultScroll, LayoutParams(LayoutParams.MATCH_PARENT, (180 * resources.displayMetrics.density).toInt()))
         for ((label, action) in listOf("판정 영역 지정" to 0, "볼 결과 즉시 등록" to 1,
                 "스트라이크 결과 즉시 등록" to 2, "학습 데이터 내보내기" to 3,
                 "타격 타이밍 영역 지정" to 4, "빠름 화면 등록" to 5,

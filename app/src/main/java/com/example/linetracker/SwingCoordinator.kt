@@ -25,6 +25,7 @@ class SwingCoordinator(
         context.assets.open("strike_calibration.properties").use { ProbabilityCalibration.load(it) }
     } catch (_: Exception) { null })
     private var lastCalibrationSamplePitch = -1L
+    private var pendingReleaseId = -1L
     private var rawDecision: PitchForecastModel.Forecast? = null
     private var enabled = false
     val isEnabled: Boolean get() = enabled
@@ -38,8 +39,10 @@ class SwingCoordinator(
     data class FeedbackTicket(val pitch:Long, val sent:Long, val crossing:Long, val speed:Double, val learnable:Boolean)
     @Volatile var feedbackTicket: FeedbackTicket? = null
         private set
+    private fun timingSpeed(f: PitchForecastModel.Forecast?): Double =
+        f?.let { (it.velocityY + it.accelerationY*it.etaMs).coerceIn(.05,3.5) } ?: .5
     private fun timingBudget(f: PitchForecastModel.Forecast? = decision): Long =
-        (learning.effective(latency, f?.velocityY ?: .5) + schedulerLead.milliseconds()).coerceAtMost(150L)
+        (learning.effective(latency, timingSpeed(f)) + schedulerLead.milliseconds()).coerceAtMost(150L)
     fun resetLearning() {
         learning.reset()
         val edit=prefs.edit()
@@ -54,7 +57,6 @@ class SwingCoordinator(
     private var scheduledAt = -1L
     private var lastAttemptPitch = -1L
     private var lastAttemptAt = -1L
-    private var lastDispatchAt = -1L
     private var rated = true
     private var lastStatus = ""
     private var lastScheduledPitch = -1L
@@ -161,6 +163,7 @@ class SwingCoordinator(
         scheduledAt = -1
         decision = null
         rawDecision = null
+        pendingReleaseId = -1L
     }
     fun onFrame(t: Long, hit: BallDetectionResult?, blocked: Boolean, guess: GameGuessHitDetector.Reading?) {
         if (!enabled || t < enabledAt || closed) return
@@ -214,6 +217,19 @@ class SwingCoordinator(
             lastCalibrationSamplePitch = raw.pitchId
             event("calibration_sample", "pitch_id=${raw.pitchId} raw_probability=${raw.rawStrikeProbability} eta_ms=${raw.etaMs}")
         }
+        if(raw==null && hit.releaseTrackId>0 && hit.releaseTrackId==pendingReleaseId) {
+            val pending=decision
+            val current=hit.observations.lastOrNull()
+            val previous=pending?.let { f -> hit.observations.find { it.timeMs==f.observedAtMs } }
+            if(pending!=null && current!=null && previous!=null &&
+                SwingDeadline.canBridgeMeasured(pending,now,timingBudget(pending),current.timeMs,
+                    current.roiX.toDouble(),current.roiY.toDouble(),previous.roiX.toDouble(),previous.roiY.toDouble())){
+                if(SwingDeadline.decide(pending,now,timingBudget(pending))==SwingDeadline.Action.FIRE){
+                    main.removeCallbacks(fire);dispatch()
+                }
+                return
+            }
+        }
         val call = strikePolicy.evaluate(raw, latestGuess, now)
         val d = raw?.withCall(call)
         // Predictions are computed on the vision thread from every measured frame.
@@ -264,15 +280,17 @@ class SwingCoordinator(
                 scheduledAt = -1
                 decision = d
                 rawDecision = raw
+                pendingReleaseId = hit.releaseTrackId
                 dispatch()
                 return
             }
             SwingDeadline.Action.WAIT -> {
                 decision = d
                 rawDecision = raw
+                pendingReleaseId = hit.releaseTrackId
                 if (lastScheduledPitch != d.pitchId) {
                     lastScheduledPitch = d.pitchId
-                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${learning.effective(latency,d.velocityY)}; scheduler_lead_ms=${schedulerLead.milliseconds()}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
+                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${learning.effective(latency,timingSpeed(d))}; scheduler_lead_ms=${schedulerLead.milliseconds()}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
                 }
                 if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
                     main.removeCallbacks(fire)
@@ -336,12 +354,12 @@ class SwingCoordinator(
             }
         }
         if (accepted) {
-            lastDispatchAt = dispatchStart; rated = false
-            feedbackTicket=FeedbackTicket(d.pitchId,dispatchStart,d.crossingMs,d.velocityY,
+            rated = false
+            feedbackTicket=FeedbackTicket(d.pitchId,dispatchStart,d.crossingMs,timingSpeed(d),
                 d.samples>=3 && d.residual<=4 && d.xUncertainty<=12 && dispatchStart-d.observedAtMs<=65 && dispatchStart-due<=12)
         }
         event(if (accepted) "dispatch" else "rejected",
-            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,d.velocityY)}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
+            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,timingSpeed(d))}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
             due, d.crossingMs, dispatchStart-due)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }

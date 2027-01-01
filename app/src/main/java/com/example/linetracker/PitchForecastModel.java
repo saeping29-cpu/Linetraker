@@ -10,7 +10,7 @@ public final class PitchForecastModel {
     // Allow a bounded processing delay; the deadline policy still rejects
     // gestures after the crossing or outside its 24 ms late window.
     public static final long MAX_FRAME_AGE_MS=90;
-    private static final long MAX_GAP=125, NEW_PITCH_GAP=500, WINDOW=260;
+    private static final long MAX_GAP=110, NEW_PITCH_GAP=500, WINDOW=210;
     private static final int MAX_POINTS=7;
     private final ArrayDeque<Point> points=new ArrayDeque<>();
     private long lastSeen=-1, pitchId=0;
@@ -409,25 +409,16 @@ public final class PitchForecastModel {
         if(!Double.isFinite(cx) || !Double.isFinite(probability))return null;
         return new Preview(now,now+Math.round(eta),cx,sigma,probability,points.size());
     }
-    /** Keep the established 210ms fit when enough recent measurements exist.
-     * The longer buffer is only a recovery fallback, not the usual fit window. */
-    private ArrayList<Point> fitPoints(long now){
-        ArrayList<Point> a=new ArrayList<>(points);
-        int first=0;
-        while(first<a.size() && now-a.get(first).t>210)first++;
-        if(a.size()-first>=3 && first>0)a.subList(0,first).clear();
-        return a;
-    }
     /** Conservative early fallback using only measured samples of the current release.
      * It is called only if the full fit has not produced a forecast. */
     public Forecast earlyFallback(long now,double left,double right,double target) {
         if(now!=lastSeen || points.size()<3 || observedCrossing!=null ||
            !Double.isFinite(left)||!Double.isFinite(right)||left>=right||!Double.isFinite(target))return null;
-        ArrayList<Point> p=fitPoints(now);
+        ArrayList<Point> p=new ArrayList<>(points);
         int n=p.size();
         Point first=p.get(0),last=p.get(n-1);
         double span=now-first.t,travel=last.y-first.y,remaining=target-last.y;
-        if(span<25||span>260||travel<10||last.score<.40||remaining<=0||remaining>travel*1.75)return null;
+        if(span<25||span>210||travel<10||last.score<.40||remaining<=0||remaining>travel*1.75)return null;
         double[] t=new double[n],ys=new double[n],w=new double[n];
         for(int i=0;i<n;i++){
             Point q=p.get(i);t[i]=(q.t-now)/100.0;ys[i]=q.y;
@@ -507,7 +498,7 @@ public final class PitchForecastModel {
         }
         if(observedCrossing!=null){return null;}
         if(points.size()<3)return null;
-        ArrayList<Point> a=fitPoints(t);
+        ArrayList<Point> a=new ArrayList<>(points);
         Point first=a.get(0), last=a.get(a.size()-1);
         double travel=last.y-first.y,span=last.t-first.t;
         if(span<25 || travel<8 || score<.23)return null;

@@ -296,7 +296,7 @@ class CaptureAndTrackService : Service() {
                     modelNs += trackerEngine.lastModelNs
                     // Timing uses each processed frame before video encoding or overlay work.
                     if (!closing && isTrackingActive && isAutoSwingEnabled) {
-                        val blocked = trackerEngine.trajectoryBlocked
+                        val blocked = trackerEngine.trajectoryBlocked || trackerEngine.detectedStrikeZone == null
                         val guess = trackerEngine.guessReading(capturedAt)
                         // Preserve unconsumed observations over a miss. A scene
                         // cut must reach the main thread before later frames.

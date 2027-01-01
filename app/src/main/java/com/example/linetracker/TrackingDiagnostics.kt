@@ -24,6 +24,14 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                 put("x", if (result == null) JSONObject.NULL else (result.x - region.left) / region.width().toDouble())
                 put("y", if (result == null) JSONObject.NULL else (result.y - region.top) / region.height().toDouble())
                 put("predicted", result?.isPredicted ?: false)
+                result?.let {
+                    put("release_id",it.releaseTrackId);put("release_tracked",it.releaseTracked)
+                    put("confidence",it.confidence)
+                    it.observations.lastOrNull()?.let { sample ->
+                        put("capture_elapsed_ms",sample.timeMs)
+                        put("capture_to_record_ms",timeNs/1_000_000L-sample.timeMs)
+                    }
+                }
                 result?.streak?.let { shape ->
                     put("streak_length_roi_px", shape.length)
                     put("streak_width_roi_px", shape.width)
@@ -36,6 +44,9 @@ class TrackingDiagnostics(private val file: File, private val region: Rect) {
                     put("forecast_x", (result.predictedImpactX - region.left) / region.width().toDouble())
                     put("forecast_y", (result.predictedImpactY - region.top) / region.height().toDouble())
                     put("forecast_eta_ms", f.etaMs)
+                    put("forecast_pitch_id",f.pitchId);put("forecast_samples",f.samples)
+                    put("forecast_velocity_y",f.velocityY);put("forecast_acceleration_y",f.accelerationY)
+                    put("forecast_residual",f.residual)
                     put("forecast_crossing_elapsed_ms", f.crossingMs)
                     put("forecast_observed_elapsed_ms", f.observedAtMs)
                     put("forecast_x_uncertainty_roi_px", f.xUncertainty)

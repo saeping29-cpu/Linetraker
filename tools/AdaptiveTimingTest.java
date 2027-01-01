@@ -15,6 +15,14 @@ public class AdaptiveTimingTest {
   r.select(List.of(),z,1280);check(!r.locked(),"expired");
   r.reset();r.select(List.of(point(2000,75,80)),z,2000);r.select(List.of(point(2020,76,88)),z,2020);
   check(r.select(List.of(point(2115,80,126)),z,2115)!=null,"strong two-point acquisition bridges 95ms");
+  var model=new PitchForecastModel();
+  model.observe(3000,75,100,.9,40,115,190);
+  model.observe(3020,75,112,.9,40,115,190);
+  var forecast=model.observe(3040,75,124,.9,40,115,190);
+  check(SwingDeadline.canBridgeMeasured(forecast,3065,70,3060,75,136,75,124),
+      "consistent actual point keeps prior deadline");
+  check(!SwingDeadline.canBridgeMeasured(forecast,3065,70,3060,100,136,75,124),
+      "contradictory measurement cancels");
   var learn=new SwingTimingModel.AdaptiveResponse();
   check(learn.effective(70,.9)==70,"initial delay");
   learn.rate(70,.9,1);check(learn.effective(70,.9)==74,"late moves input earlier");

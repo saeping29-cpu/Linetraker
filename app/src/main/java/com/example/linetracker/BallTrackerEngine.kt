@@ -22,7 +22,8 @@ data class BallDetectionResult(
     val guess: GameGuessHitDetector.Reading? = null,
     val early: PitchForecastModel.Preview? = null,
     val releaseTracked: Boolean = false,
-    val streak: BallStreak.Shape? = null
+    val streak: BallStreak.Shape? = null,
+    val releaseTrackId: Long = -1L
 )
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
@@ -159,7 +160,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     impactX, impactY, false, false, hit.score,
                     hit.observedTimes.indices.map { i ->
                         ObservedBall(hit.observedTimes[i], hit.observedX[i], hit.observedY[i], hit.observedScores[i])
-                    }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0, hit.shape)
+                    }, forecast, detector.guessReading(timestampMs), early, hit.releaseId > 0, hit.shape, hit.releaseId)
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 CrashDiagnostics.recoverable("forest_inference", e)
