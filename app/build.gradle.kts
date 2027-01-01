@@ -8,11 +8,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.linetracker.v23"
+        applicationId = "com.example.linetracker.v24"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "23.0-neural-patch"
+        versionCode = 31
+        versionName = "24.0-multivideo-neural"
     }
 
     buildTypes {

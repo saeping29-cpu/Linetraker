@@ -7,12 +7,13 @@ p.add_argument('--epochs',type=int,default=45);args=p.parse_args()
 rng=np.random.default_rng(7349)
 sets=[np.load(f) for f in args.data]
 x=np.concatenate([s['x'] for s in sets]);y=np.concatenate([s['y'] for s in sets])[:,None]
+sample_weight=np.concatenate([s['weight'] if 'weight' in s.files else np.ones(len(s['y']),dtype=np.float32) for s in sets])[:,None]
 dims=[243,32,16,1]
 w=[(rng.standard_normal((a,b))*np.sqrt(2/a)).astype('f') for a,b in zip(dims,dims[1:])]
 b=[np.zeros((1,d),dtype='f') for d in dims[1:]]
 params=[v for pair in zip(w,b) for v in pair]
 m=[np.zeros_like(v) for v in params];v=[np.zeros_like(v) for v in params]
-positive=float((y==0).sum()/max(1,(y==1).sum()))
+positive=float((sample_weight*(y==0)).sum()/max(1,(sample_weight*(y==1)).sum()))
 step=0
 for epoch in range(args.epochs):
     perm=rng.permutation(len(y));loss=0
@@ -28,7 +29,7 @@ for epoch in range(args.epochs):
         u2=h2*mask2
         logit=u2@w[2]+b[2]
         prob=1/(1+np.exp(-np.clip(logit,-30,30)))
-        weight=np.where(target==1,positive,1).astype('f')
+        weight=np.where(target==1,positive,1).astype('f')*sample_weight[ids]
         loss+=float(np.sum(weight*(np.logaddexp(0,logit)-target*logit)))
         dz=(prob-target)*weight/len(ids)
         dw2=u2.T@dz+1e-4*w[2];db2=dz.sum(axis=0,keepdims=True)

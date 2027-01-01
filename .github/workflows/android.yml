@@ -127,7 +127,7 @@ jobs:
         run: |
           mkdir -p /tmp/flight-tests
           J=app/src/main/java/com/example/linetracker
-          javac -d /tmp/flight-tests "$J"/{TemporalBallTracker,TemporalCandidateMap,FlightPatternMemory,AdaptiveFlightModel,AdaptiveTimingEngine,EarlyArrivalModel,ReleaseBallTracker,BallTrackletSelector,GameStrikeZoneDetector,PitchForecastModel,BallStreak,ApproachTiming,RobustLineFit,StrikeDecisionPolicy,ProbabilityCalibration,GameGuessHitDetector,CrossingStabilizer,SwingDeadline,BallForest,BallFrameFeatures,CausalPitchMemory,DeadlineLearningEngine,DeadlineAwareStabilizer,LateralPitchMemory,PitchEvidenceGuard,CrossingErrorCalibration,TemporalMotionAttention,OrdinalTtcModel,NeuralPatchModel}.java tools/{AdaptiveFlightTest,AdaptiveFlightSimulation,TemporalPixelReplay,TimingOracle,DeadlineLearningTest,CrossingCalibrationTest,MotionTtcTest,MotionPixelReplay,NeuralPixelReplay,NeuralPatchTest}.java
+          javac -d /tmp/flight-tests "$J"/{TemporalBallTracker,TemporalCandidateMap,FlightPatternMemory,AdaptiveFlightModel,AdaptiveTimingEngine,EarlyArrivalModel,ReleaseBallTracker,BallTrackletSelector,GameStrikeZoneDetector,PitchForecastModel,BallStreak,ApproachTiming,RobustLineFit,StrikeDecisionPolicy,ProbabilityCalibration,GameGuessHitDetector,CrossingStabilizer,SwingDeadline,BallForest,BallFrameFeatures,CausalPitchMemory,DeadlineLearningEngine,DeadlineAwareStabilizer,LateralPitchMemory,PitchEvidenceGuard,CrossingErrorCalibration,TemporalMotionAttention,OrdinalTtcModel,NeuralPatchModel}.java tools/{AdaptiveFlightTest,AdaptiveFlightSimulation,TemporalPixelReplay,TimingOracle,DeadlineLearningTest,CrossingCalibrationTest,MotionTtcTest,MotionPixelReplay,NeuralPixelReplay,NeuralPatchTest,MultiVideoReplay}.java
           java -cp /tmp/flight-tests com.example.linetracker.AdaptiveFlightTest
           java -cp /tmp/flight-tests com.example.linetracker.DeadlineLearningTest
           java -cp /tmp/flight-tests com.example.linetracker.CrossingCalibrationTest
@@ -150,7 +150,7 @@ jobs:
           PYTHON
       - uses: actions/upload-artifact@v4
         with:
-          name: LineTracker-debug
+          name: LineTracker-v24-debug
           path: app/build/outputs/apk/debug/*.apk
 
 

@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(RadioGroup(this).apply {
             val modes = getSharedPreferences("timing_engine", Context.MODE_PRIVATE)
             val selected = modes.getInt("timing_mode", if (modes.getBoolean("adaptive_v19", true)) 20 else 18)
-            val options = listOf(24 to "v23 학습 신경망 (실험)", 22 to "v22 다중 후보 (실험)", 23 to "v22 다중 후보 + TTC (실험)", 21 to "v21 좌우 오차 보정 (실험)", 20 to "v20 학습 타격", 19 to "v19 기존 타격", 18 to "v18 기존 타격")
+            val options = listOf(24 to "v24 다영상 신경망 (실험)", 22 to "v22 다중 후보 (실험)", 23 to "v22 다중 후보 + TTC (실험)", 21 to "v21 좌우 오차 보정 (실험)", 20 to "v20 학습 타격", 19 to "v19 기존 타격", 18 to "v18 기존 타격")
             val ids = mutableMapOf<Int, Int>()
             for ((mode, label) in options) {
                 val button = RadioButton(this@MainActivity).apply {
