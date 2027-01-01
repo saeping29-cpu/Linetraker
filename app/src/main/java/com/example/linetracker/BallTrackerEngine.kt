@@ -35,6 +35,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     private val adaptiveTimingEnabled = timingMode >= 19
     private val deadlineTiming = DeadlineLearningEngine()
     private val crossingCalibration = CrossingErrorCalibration()
+    private val ordinalTtc = OrdinalTtcModel()
     private var learnedProfile: Int? = null
     private fun ensureDeadlineProfile() {
         val profile = kotlin.math.round(swingTriggerYRatio * 1000).toInt()
@@ -42,6 +43,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
         saveDeadlineLearning()
         deadlineTiming.clearLearning()
         crossingCalibration.clear()
+        ordinalTtc.clear()
         if (timingPreferences?.getInt("v20_profile", -1) == profile) {
             timingPreferences?.getString("v20_samples", null)?.let { deadlineTiming.restore(it) }
         }
@@ -57,12 +59,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     fun clearDeadlineLearning() {
         deadlineTiming.clearLearning()
         crossingCalibration.clear()
+        ordinalTtc.clear()
         learnedProfile = null
         timingPreferences?.edit()?.remove("v20_profile")?.remove("v20_samples")?.apply()
     }
     private val adaptiveTiming = AdaptiveTimingEngine()
     private var forest: ForestBallDetector? = if (context != null && historyHandler != null && screenWidth > screenHeight) {
-        try { ForestBallDetector(context, historyHandler, adaptiveTimingEnabled) }
+        try { ForestBallDetector(context, historyHandler, adaptiveTimingEnabled, timingMode >= 22) }
         catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); CrashDiagnostics.recoverable("forest_init", e); null }
     } else null
     private var forestFailed = false
@@ -145,6 +148,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                         adaptiveTiming.resetPitch()
                         deadlineTiming.resetPitch()
                         crossingCalibration.resetPitch()
+                ordinalTtc.resetPitch()
                     } else if (temporal != null) {
                         val pts = temporal.points()
                         val target = timingLine.coerceIn(zone.top+3.0, zone.bottom-3.0)
@@ -154,7 +158,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                                 zone.left.toDouble(), zone.right.toDouble(), zone.top.toDouble(), target)
                             val corrected = if (timingMode >= 21) crossingCalibration.update(temporal, forecast,
                                 zone.left.toDouble(), zone.right.toDouble(), target, 1) else forecast
-                            PitchEvidenceGuard.apply(corrected, temporal, 2)
+                            val guarded = PitchEvidenceGuard.apply(corrected, temporal, 2)
+                            if (timingMode >= 22) ordinalTtc.update(temporal, guarded, target) else guarded
                         } else adaptiveTiming.forecast(temporal, zone.left.toDouble(), zone.right.toDouble(),
                             zone.top.toDouble(), target)
                         val last = pts.last()
@@ -253,6 +258,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 adaptiveTiming.resetPitch()
                 deadlineTiming.resetPitch()
                 crossingCalibration.resetPitch()
+                ordinalTtc.resetPitch()
                 CrashDiagnostics.recoverable("forest_inference", e)
                 pitchForecast.reset()
                 detectedStrikeZone = null
@@ -468,6 +474,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     fun reset() {
         saveDeadlineLearning()
         crossingCalibration.resetPitch()
+        ordinalTtc.resetPitch()
         deadlineTiming.resetPitch()
         adaptiveTiming.resetPitch()
         swingDetection = null

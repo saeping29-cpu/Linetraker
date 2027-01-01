@@ -8,8 +8,10 @@ import java.util.*;
 public final class TemporalBallTracker {
     static final int LIMIT=24, MAX_OBSERVATIONS=7;
     private final boolean earlyRecovery;
-    public TemporalBallTracker(){this(false);}
-    public TemporalBallTracker(boolean earlyRecovery){this.earlyRecovery=earlyRecovery;}
+    private final boolean multiple;
+    public TemporalBallTracker(){this(false,false);}
+    public TemporalBallTracker(boolean earlyRecovery){this(earlyRecovery,false);}
+    public TemporalBallTracker(boolean earlyRecovery,boolean multiple){this.earlyRecovery=earlyRecovery;this.multiple=multiple;}
     public static final class Sample {
         public final BallTrackletSelector.Observation point;
         public final double motion, diameter, stretch, axisX, axisY;
@@ -92,16 +94,25 @@ public final class TemporalBallTracker {
         for(Sample s:samples){
             var o=s.point;
             if(o.time!=now||!Double.isFinite(o.score)||o.x<0||o.x>=152||o.y<0||o.y>=275)continue;
-            Path best=null;double bestCost=0,bestRank=-1e9;
+            // Keep several distinct parents for a current observation in
+            // multi-hypothesis mode. The legacy mode keeps one parent.
+            int budget=multiple?3:1;
+            Path[] parents=new Path[budget];double[] costs=new double[budget],ranks=new double[budget];
+            Arrays.fill(ranks,-1e9);
             for(Path p:paths){
                 double cost=extension(p,s);if(cost<0)continue;
-                double r=p.rank-cost+(p.id==locked?.12:0);
-                if(r>bestRank){best=p;bestRank=r;bestCost=cost;}
+                double rank=p.rank-cost+(p.id==locked?.12:0);
+                int at=budget-1;if(rank<=ranks[at])continue;
+                while(at>0&&rank>ranks[at-1]){
+                    ranks[at]=ranks[at-1];parents[at]=parents[at-1];costs[at]=costs[at-1];at--;
+                }
+                ranks[at]=rank;parents[at]=p;costs[at]=cost;
             }
-            if(best!=null){
+            for(int k=0;k<budget;k++){
+                Path best=parents[k];if(best==null)continue;
                 var list=new ArrayList<>(best.s);list.add(s);
                 while(list.size()>MAX_OBSERVATIONS||now-list.get(0).point.time>230)list.remove(0);
-                pool.add(new Path(best.id,list,.70*best.penalty+bestCost));
+                pool.add(new Path(best.id,list,.70*best.penalty+costs[k]));
             }
             if(seed(s,z))pool.add(new Path(next++,new ArrayList<>(List.of(s)),0));
         }
@@ -111,7 +122,12 @@ public final class TemporalBallTracker {
             boolean duplicate=false;
             for(Path k:kept){
                 var a=k.last().point;var b=p.last().point;
-                if(a.time==b.time&&Math.hypot(a.x-b.x,a.y-b.y)<2.4&&k.s.size()>=p.s.size()){
+                boolean sameHistory=true;
+                if(multiple && k.s.size()>=2 && p.s.size()>=2){
+                    var ka=k.s.get(k.s.size()-2).point;var pa=p.s.get(p.s.size()-2).point;
+                    sameHistory=k.id==p.id&&ka.time==pa.time&&Math.hypot(ka.x-pa.x,ka.y-pa.y)<2.4;
+                }
+                if(a.time==b.time&&Math.hypot(a.x-b.x,a.y-b.y)<2.4&&k.s.size()>=p.s.size()&&sameHistory){
                     duplicate=true;break;
                 }
             }
@@ -128,7 +144,7 @@ public final class TemporalBallTracker {
             if(a.time==b.time&&Math.hypot(a.x-b.x,a.y-b.y)>4){other=p;break;}
         }
         if(best==null)return null;
-        if(other!=null&&best.id!=locked&&other.rank>=best.rank-.12)return null;
+        if(other!=null&&best.id!=locked&&other.rank>=best.rank-(multiple?.08:.12))return null;
         if(!earlyRecovery||best.s.size()>=3){locked=best.id;lastLocked=now;}
         return new Track(best.id,new ArrayList<>(best.s),best.rank);
     }

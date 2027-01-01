@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "21.0-crossing-calibration"
+        versionCode = 29
+        versionName = "22.0-motion-ttc"
     }
 
     buildTypes {

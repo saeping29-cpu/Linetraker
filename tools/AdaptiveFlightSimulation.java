@@ -105,10 +105,10 @@ public final class AdaptiveFlightSimulation {
         int observed,correct,falseTrack,earlyTrack,eligible,trueFrame;
         double sumFirst=0;
     }
-    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion,DeadlineLearningEngine learned,CrossingErrorCalibration calibration){
+    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion,DeadlineLearningEngine learned,CrossingErrorCalibration calibration,OrdinalTtcModel ordinal){
         Outcome out=new Outcome();
         ReleaseBallTracker baseline=new ReleaseBallTracker();
-        TemporalBallTracker temporal=new TemporalBallTracker(mode==9||mode==12);
+        TemporalBallTracker temporal=new TemporalBallTracker(mode==9||mode==12,mode==41||mode==43);
         PitchForecastModel classic=new PitchForecastModel();
         StrikeDecisionPolicy policy=new StrikeDecisionPolicy();
         CrossingStabilizer smoother=new CrossingStabilizer();
@@ -155,7 +155,7 @@ public final class AdaptiveFlightSimulation {
             boolean matched=frame.trueX!=-999&&Math.hypot(last.x-frame.trueX,last.y-frame.trueY)<=2;
             if(matched){out.correct++;if(frame.t<=p.crossing-p.delay-frame.ready+frame.t)out.earlyTrack++;}else out.falseTrack++;
             if(id!=active){
-                classic.reset();calibration.resetPitch();active=id;
+                classic.reset();calibration.resetPitch();ordinal.resetPitch();active=id;
                 pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();policy.reset();
             }
             PitchForecastModel.Forecast f;
@@ -167,8 +167,9 @@ public final class AdaptiveFlightSimulation {
                     if(conventional==null)conventional=classic.earlyFallback(last.time,LEFT,RIGHT,TARGET);
                     f=EarlyArrivalModel.select(f,conventional,id,pts);
                 }
-            } else if(mode>=8){f=learned.forecast(tr,LEFT,RIGHT,Z.top,TARGET);if(mode==28)f=calibration.update(tr,f,LEFT,RIGHT,TARGET,1);
-                if(mode>=14)f=PitchEvidenceGuard.apply(f,tr,mode==14?1:2);}
+            } else if(mode>=8){f=learned.forecast(tr,LEFT,RIGHT,Z.top,TARGET);if(mode==28||mode>=40)f=calibration.update(tr,f,LEFT,RIGHT,TARGET,1);
+                if(mode>=14)f=PitchEvidenceGuard.apply(f,tr,mode==14?1:2);
+                if(mode==42||mode==43)f=ordinal.update(tr,f,TARGET);}
             else if(mode>=6)f=fusion.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             else f=bank.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             if(Double.isFinite(out.dispatch))continue;
@@ -199,12 +200,13 @@ public final class AdaptiveFlightSimulation {
         AdaptiveTimingEngine fusion=new AdaptiveTimingEngine();
         DeadlineLearningEngine learned=new DeadlineLearningEngine(mode==13);
         // Different simulated pitches (no test labels) to warm the session memory.
-        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion,learned,new CrossingErrorCalibration());
+        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion,learned,new CrossingErrorCalibration(),new OrdinalTtcModel());
         CrossingErrorCalibration calibration=new CrossingErrorCalibration();
+        OrdinalTtcModel ordinal=new OrdinalTtcModel();
         int strikes=0,balls=0,empty=0,good=0,wrong=0,ghost=0,fire=0,strikeFire=0,obs=0,correct=0,truth=0,early=0;
         double errors=0;
         for(int i=0;i<n;i++){
-            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion,learned,calibration);
+            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion,learned,calibration,ordinal);
             if(p.empty)empty++;else if(p.strike)strikes++;else balls++;
             obs+=o.observed;correct+=o.correct;truth+=o.trueFrame;early+=o.earlyTrack;
             if(Double.isFinite(o.dispatch)){

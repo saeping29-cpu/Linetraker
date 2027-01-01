@@ -21,9 +21,17 @@ public final class TemporalCandidateMap {
     /** Shape is computed for only the most promising candidates. */
     public List<TemporalBallTracker.Sample> build(List<BallTrackletSelector.Observation> candidates,
             float[] gray,float[] prev,float[] prev2,int w,int h){
+        return build(candidates,gray,prev,prev2,w,h,null);
+    }
+    public List<TemporalBallTracker.Sample> build(List<BallTrackletSelector.Observation> candidates,
+            float[] gray,float[] prev,float[] prev2,int w,int h,float[] attention){
         ArrayList<TemporalBallTracker.Sample> out=new ArrayList<>();
         for(var p:candidates){
             double m=motion(gray,prev,prev2,w,h,p.x,p.y);
+            if(attention!=null){
+                double a=attention[p.y*w+p.x];
+                if(a>.15)m=Math.max(m,Math.min(1,.15+.85*a));
+            }
             if(m>=.10 && p.score>=.20)out.add(new TemporalBallTracker.Sample(p,m,Double.NaN,0,Double.NaN,Double.NaN));
         }
         out.sort(Comparator.comparingDouble(TemporalBallTracker.Sample::evidence).reversed());

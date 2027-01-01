@@ -32,7 +32,12 @@ public final class ForestBallDetector {
     private final TentativeBallSelector selector=new TentativeBallSelector();
     private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
     private final boolean temporalEnabled;
-    private final TemporalBallTracker temporalTracker=new TemporalBallTracker();
+    private final boolean enhanced;
+    private final TemporalMotionAttention attention=new TemporalMotionAttention();
+    private final float[] attentionValues=new float[N],attentionPeaks=new float[N];
+    private final boolean[] originalChosen=new boolean[N];
+    private final Mat attentionMat=new Mat();
+    private final TemporalBallTracker temporalTracker;
     private final TemporalCandidateMap temporalMap=new TemporalCandidateMap();
     private TemporalBallTracker.Track temporalRelease;
     public TemporalBallTracker.Track temporalRelease(){return temporalRelease;}
@@ -92,7 +97,12 @@ public final class ForestBallDetector {
         }
     }
     public ForestBallDetector(Context context,Handler handler,boolean temporalEnabled) throws IOException {
+        this(context,handler,temporalEnabled,false);
+    }
+    public ForestBallDetector(Context context,Handler handler,boolean temporalEnabled,boolean enhanced) throws IOException {
         this.temporalEnabled=temporalEnabled;
+        this.enhanced=enhanced;
+        temporalTracker=new TemporalBallTracker(false,enhanced);
         history=new RegionFrameHistory(handler);
         model=new BallForest(new GZIPInputStream(context.getAssets().open("ball_frame_v6.dat")));
         if(model.featureCount!=BallFrameFeatures.N) throw new IOException("Unexpected v6 feature count");
@@ -233,7 +243,27 @@ public final class ForestBallDetector {
         if(temporalEnabled){
             var zone=zoneDetector.current(now);
             if(zone==null)temporalTracker.reset();
-            else temporalRelease=temporalTracker.update(temporalMap.build(candidates,pixels,previous,previous2,W,H),zone,now);
+            else if(enhanced && previous!=null && previous2!=null){
+                // The legacy display detector keeps its original candidates.
+                // Additional motion proposals are used for timing only.
+                List<BallTrackletSelector.Observation> temporalCandidates=new ArrayList<>(candidates);
+                System.arraycopy(chosen,0,originalChosen,0,N);
+                attention.map(pixels,previous,previous2,dogValues,W,H,attentionValues);
+                attentionMat.create(H,W,CvType.CV_32F);
+                attentionMat.put(0,0,attentionValues);
+                Arrays.fill(chosen,false);
+                peaks(attentionMat,attentionPeaks,.20f,40);
+                int extra=0;
+                for(int i=0;i<N&&extra<48;i++){
+                    if(!chosen[i]||originalChosen[i])continue;
+                    int x=i%W,y=i/W;
+                    features.fill(feature,pixels,hsvValues,previous,previous2,dogValues,motionValues,x,y);
+                    double score=model.predict(feature);count++;extra++;
+                    if(score>=.20)temporalCandidates.add(new BallTrackletSelector.Observation(now,x,y,score));
+                }
+                temporalRelease=temporalTracker.update(temporalMap.build(temporalCandidates,pixels,
+                    previous,previous2,W,H,attentionValues),zone,now);
+            } else temporalRelease=temporalTracker.update(temporalMap.build(candidates,pixels,previous,previous2,W,H),zone,now);
         }
         timingRelease=release!=null?release:releaseTracker.tentative(now);
         if(timingRelease!=null){
@@ -268,7 +298,7 @@ public final class ForestBallDetector {
             radius,release!=null?release.id:0,points,release!=null?timingShape:null,rx,ry);
     }
     public void reset(){temporalRelease=null;temporalTracker.reset();timingRelease=null;timingShape=null;history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
-    public void close(){reset();for(Mat m:work)m.release();}
+    public void close(){attentionMat.release();reset();for(Mat m:work)m.release();}
 }
 
 
