@@ -25,6 +25,7 @@ class SwingCoordinator(
         context.assets.open("strike_calibration.properties").use { ProbabilityCalibration.load(it) }
     } catch (_: Exception) { null })
     private var lastCalibrationSamplePitch = -1L
+    private val crossingStabilizer = CrossingStabilizer()
     private var pendingReleaseId = -1L
     private var rawDecision: PitchForecastModel.Forecast? = null
     private var enabled = false
@@ -126,7 +127,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v16.0 strike_only; response_ms=$latency")
+        event("armed", "v17.0 stable_reservation; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -158,7 +159,13 @@ class SwingCoordinator(
         if(decision!=null) { main.removeCallbacks(fire); dispatch() }
         return true
     }
-    private fun cancel() {
+    private fun cancel(reason: String? = null) {
+        val previous = decision
+        if (reason != null && previous != null) {
+            event("reservation_cancelled", "reason=$reason; pitch_id=${previous.pitchId}; release_id=$pendingReleaseId",
+                scheduledAt, previous.crossingMs)
+        }
+        crossingStabilizer.reset()
         main.removeCallbacks(fire)
         scheduledAt = -1
         decision = null
@@ -179,20 +186,20 @@ class SwingCoordinator(
         }
         val pendingRaw = rawDecision
         if (pendingRaw != null &&
-            strikePolicy.evaluate(pendingRaw, latestGuess, now) != PitchForecastModel.Call.STRIKE) cancel()
+            strikePolicy.evaluate(pendingRaw, latestGuess, now) != PitchForecastModel.Call.STRIKE) cancel("strike_evidence_expired_or_changed")
         val pkg = prefs.getString("package", null)
         if (pkg == null || AutoSwingAccessibilityService.instance?.foregroundPackage != pkg) {
             setEnabled(false); report("대상 게임 변경 · 자동 타격 해제"); return
         }
         if (blocked) {
-            cancel()
+            cancel("scene_blocked")
             strikePolicy.reset()
             diagnostic("scene_blocked", "camera_or_scene_changed")
             return
         }
         if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
             diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
-            if (!SwingDeadline.canBridgeMissing(decision, now, timingBudget(), false)) cancel()
+            if (!SwingDeadline.canBridgeMissing(decision, now, timingBudget(), false)) cancel("stale_frame")
             return
         }
         if (hit == null || !hit.releaseTracked) {
@@ -205,12 +212,12 @@ class SwingCoordinator(
                     dispatch()
                 }
             } else {
-                cancel()
+                cancel("detection_missing")
                 diagnostic("no_detection", "capture_to_decision_ms=${now-t}")
             }
             return
         }
-        if (hit.isPredicted) { cancel(); return }
+        if (hit.isPredicted) { cancel("predicted_only"); return }
         val raw = hit.forecast
         if (raw != null && !raw.crossed && raw.etaMs in 65.0..95.0 &&
             raw.pitchId != lastCalibrationSamplePitch && raw.rawStrikeProbability.isFinite()) {
@@ -231,21 +238,22 @@ class SwingCoordinator(
             }
         }
         val call = strikePolicy.evaluate(raw, latestGuess, now)
-        val d = raw?.withCall(call)
+        val candidate = raw?.withCall(call)
         // Predictions are computed on the vision thread from every measured frame.
-        if (d == null || d.firstMs < enabledAt) {
-            cancel()
-            if (d == null) diagnostic("no_forecast", "score=${hit.confidence}; frame_age_ms=${now-t}")
-            else diagnostic("forecast_not_ready", "first_ms=${d.firstMs}; enabled_ms=$enabledAt")
+        if (candidate == null || candidate.firstMs < enabledAt) {
+            cancel("forecast_missing_or_before_arm")
+            if (candidate == null) diagnostic("no_forecast", "score=${hit.confidence}; frame_age_ms=${now-t}")
+            else diagnostic("forecast_not_ready", "first_ms=${candidate.firstMs}; enabled_ms=$enabledAt")
             if (lastAttemptAt < 0 || now-lastAttemptAt > 600) report("공 궤적 관측 중")
             return
         }
-        if (d.pitchId == lastAttemptPitch || (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
-            cancel()
+        if (candidate.pitchId == lastAttemptPitch || (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
+            cancel("already_attempted_or_cooldown")
             return
         }
-        if (d.crossed) {
-            cancel()
+        if (candidate.crossed) {
+            val d = candidate
+            cancel("crossing_observed")
             if (d.call == PitchForecastModel.Call.STRIKE && d.pitchId != lastCrossedPitch &&
                 d.pitchId != lastAttemptPitch) {
                 lastCrossedPitch = d.pitchId
@@ -254,18 +262,26 @@ class SwingCoordinator(
             }
             return
         }
-        if (d.call != PitchForecastModel.Call.STRIKE) {
-            cancel()
-            diagnostic(if (d.call == PitchForecastModel.Call.BALL) "forecast_ball" else "forecast_uncertain",
-                "crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}")
-            report(if (d.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
+        if (candidate.call != PitchForecastModel.Call.STRIKE) {
+            cancel("not_strike")
+            diagnostic(if (candidate.call == PitchForecastModel.Call.BALL) "forecast_ball" else "forecast_uncertain",
+                "crossing_x=${candidate.crossingX}; uncertainty=${candidate.xUncertainty}")
+            report(if (candidate.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
             return
+        }
+        val update = crossingStabilizer.update(candidate, hit.releaseTrackId, now, timingBudget(candidate))
+        val d = update.forecast
+        if (d == null) { cancel("crossing_unusable"); return }
+        if (update.reason == "outlier_held" || update.reason == "confirmed_shift") {
+            diagnostic("crossing_" + update.reason,
+                "pitch_id=${d.pitchId}; raw_crossing_ms=${candidate.crossingMs}; used_crossing_ms=${d.crossingMs}",
+                crossing = d.crossingMs)
         }
         val plan = SwingDeadline.plan(d, timingBudget(d), now)
         val due = plan.dispatchMs
         when (SwingDeadline.decide(d, now, timingBudget(d))) {
             SwingDeadline.Action.EXPIRED -> {
-                cancel()
+                cancel("deadline_expired")
                 // Distinguish a late trajectory prediction from loss of a frame.
                 if (lastStatus != "타격 가능 시간 경과 · 이번 공 건너뜀") {
                     event("late_skip", "capture_to_decision_ms=${now-t}; eta_ms=${d.etaMs.toInt()}; response_ms=$latency",
@@ -274,7 +290,7 @@ class SwingCoordinator(
                 report("타격 가능 시간 경과 · 이번 공 건너뜀")
                 return
             }
-            SwingDeadline.Action.NO_STRIKE -> { cancel(); return }
+            SwingDeadline.Action.NO_STRIKE -> { cancel("no_strike"); return }
             SwingDeadline.Action.FIRE -> {
                 main.removeCallbacks(fire)
                 scheduledAt = -1
@@ -307,7 +323,7 @@ class SwingCoordinator(
         val d = decision ?: return
         val now = SystemClock.elapsedRealtime()
         if (strikePolicy.evaluate(rawDecision, latestGuess, now) != PitchForecastModel.Call.STRIKE) {
-            cancel(); report("스트라이크 근거 변경 · 타격 취소"); return
+            cancel("dispatch_evidence_changed"); report("스트라이크 근거 변경 · 타격 취소"); return
         }
         if (!enabled || closed || d.pitchId == lastAttemptPitch ||
             (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
@@ -322,18 +338,18 @@ class SwingCoordinator(
                 return
             }
             SwingDeadline.Action.EXPIRED -> {
-                cancel()
+                cancel("expired_before_dispatch")
                 event("expired_before_dispatch", "observation_age_ms=${now-d.observedAtMs}", due, d.crossingMs, now-due)
                 report("관측 만료 · 타격 생략")
                 return
             }
-            SwingDeadline.Action.NO_STRIKE -> { cancel(); return }
+            SwingDeadline.Action.NO_STRIKE -> { cancel("no_strike"); return }
             SwingDeadline.Action.FIRE -> Unit
         }
         val pkg = prefs.getString("package", null)
         val service = AutoSwingAccessibilityService.instance
         if (pkg == null || service == null || service.foregroundPackage != pkg) {
-            cancel(); report("대상 게임 확인 실패"); return
+            cancel("target_package_changed"); report("대상 게임 확인 실패"); return
         }
         val x = prefs.getFloat("x", 0f) * width
         val y = prefs.getFloat("y", 0f) * height
@@ -346,22 +362,24 @@ class SwingCoordinator(
             event("expired_at_input", "dispatch_start_ms=$dispatchStart", due, d.crossingMs, dispatchStart-due)
             return
         }
-        val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
+        event("input_attempt", "pitch_id=${d.pitchId}; dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}",
+            due, d.crossingMs, dispatchStart-due)
+        val tapResult = service.performSwingTap(x, y, pkg) { state, duration ->
             if (!closed) {
                 if (state != "completed" && feedbackTicket?.pitch == d.pitchId) { rated = true; feedbackTicket=null }
-                event("gesture_$state", "gesture_duration_ms=$duration", due, d.crossingMs)
+                event("gesture_$state", "pitch_id=${d.pitchId}; gesture_duration_ms=$duration", due, d.crossingMs)
                 report(if (state == "completed") "터치 전달 완료" else "터치 취소")
             }
         }
-        if (accepted) {
+        if (tapResult.accepted) {
             rated = false
             feedbackTicket=FeedbackTicket(d.pitchId,dispatchStart,d.crossingMs,timingSpeed(d),
                 d.samples>=3 && d.residual<=4 && d.xUncertainty<=12 && dispatchStart-d.observedAtMs<=65 && dispatchStart-due<=12)
         }
-        event(if (accepted) "dispatch" else "rejected",
-            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,timingSpeed(d))}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
+        event(if (tapResult.accepted) "dispatch" else "rejected",
+            "pitch_id=${d.pitchId}; result=${tapResult.reason}; dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,timingSpeed(d))}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
             due, d.crossingMs, dispatchStart-due)
-        report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
+        report(if (tapResult.accepted) "타격 터치 전송" else "터치 전송 실패 · ${tapResult.reason}")
     }
     fun close(save: (File) -> Unit) {
         if (closed) return

@@ -50,6 +50,12 @@ public final class PitchForecastModel {
             this.velocityY=velocityY;this.accelerationY=accelerationY;this.samples=samples;
             this.call=call;this.crossed=crossed;
         }
+        /** Preserve the observation timestamp when adjusting only the predicted crossing. */
+        public Forecast withCrossing(long crossing) {
+            return new Forecast(pitchId,firstMs,observedAtMs,crossing,targetY,crossingX,
+                xUncertainty,crossing-observedAtMs,residual,velocityY,accelerationY,samples,
+                call,crossed,centerInZone,rawStrikeProbability);
+        }
         /** Keep the measured timing and replace only the ball/strike call. */
         public Forecast withCall(Call override) {
             return new Forecast(pitchId,firstMs,observedAtMs,crossingMs,targetY,

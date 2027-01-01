@@ -33,16 +33,18 @@ class AutoSwingAccessibilityService : AccessibilityService() {
         foregroundPackage = null
         super.onDestroy()
     }
+    data class TapResult(val accepted: Boolean, val reason: String)
     /** Called on the main thread. Completion reports gesture delivery, not game hit confirmation. */
-    fun performSwingTap(x: Float, y: Float, expectedPackage: String, done: (String, Long) -> Unit): Boolean {
-        if (inFlight || foregroundPackage != expectedPackage) return false
+    fun performSwingTap(x: Float, y: Float, expectedPackage: String, done: (String, Long) -> Unit): TapResult {
+        if (inFlight) return TapResult(false, "in_flight")
+        if (foregroundPackage != expectedPackage) return TapResult(false, "package_mismatch")
         val started = SystemClock.elapsedRealtime()
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 25L)).build()
         inFlight = true
-        val accepted = try {
-            dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+        val result = try {
+            val path = Path().apply { moveTo(x, y) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 25L)).build()
+            val accepted = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     inFlight = false
                     done("completed", SystemClock.elapsedRealtime() - started)
@@ -52,8 +54,11 @@ class AutoSwingAccessibilityService : AccessibilityService() {
                     done("cancelled", SystemClock.elapsedRealtime() - started)
                 }
             }, null)
-        } catch (_: Exception) { false }
-        if (!accepted) inFlight = false
-        return accepted
+            TapResult(accepted, if (accepted) "accepted" else "dispatch_rejected")
+        } catch (e: Exception) {
+            TapResult(false, "exception_${e.javaClass.simpleName}")
+        }
+        if (!result.accepted) inFlight = false
+        return result
     }
 }

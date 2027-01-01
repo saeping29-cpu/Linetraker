@@ -25,6 +25,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Test stable crossing reservations
+        run: |
+          mkdir -p /tmp/stable-tests
+          J=app/src/main/java/com/example/linetracker
+          javac -d /tmp/stable-tests "$J"/{CrossingStabilizer,PitchForecastModel,SwingDeadline,RobustLineFit,ApproachTiming,BallStreak}.java tools/CrossingStabilizerTest.java
+          java -cp /tmp/stable-tests com.example.linetracker.CrossingStabilizerTest
       - name: Test swing timing model
         run: |
           mkdir -p /tmp/swing-tests
