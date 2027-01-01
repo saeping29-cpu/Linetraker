@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.linetracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "18.0-early-arrival"
+        versionCode = 26
+        versionName = "19.0-adaptive-flight"
     }
 
     buildTypes {

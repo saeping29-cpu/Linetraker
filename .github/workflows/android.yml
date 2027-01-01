@@ -123,6 +123,14 @@ jobs:
           java -cp /tmp/early-tests com.example.linetracker.EarlyArrivalModelTest
           java -cp /tmp/early-tests com.example.linetracker.ActualClipReplay
           java -cp /tmp/early-tests com.example.linetracker.SwingTimingSimulation 812934
+      - name: Test temporal evidence, motion bank and adaptive replay
+        run: |
+          mkdir -p /tmp/flight-tests
+          J=app/src/main/java/com/example/linetracker
+          javac -d /tmp/flight-tests "$J"/{TemporalBallTracker,TemporalCandidateMap,FlightPatternMemory,AdaptiveFlightModel,AdaptiveTimingEngine,EarlyArrivalModel,ReleaseBallTracker,BallTrackletSelector,GameStrikeZoneDetector,PitchForecastModel,BallStreak,ApproachTiming,RobustLineFit,StrikeDecisionPolicy,ProbabilityCalibration,GameGuessHitDetector,CrossingStabilizer,SwingDeadline,BallForest,BallFrameFeatures}.java tools/{AdaptiveFlightTest,AdaptiveFlightSimulation,TemporalPixelReplay}.java
+          java -cp /tmp/flight-tests com.example.linetracker.AdaptiveFlightTest
+          java -Xmx512m -cp /tmp/flight-tests com.example.linetracker.AdaptiveFlightSimulation 9304721 1000 0 0
+          java -Xmx512m -cp /tmp/flight-tests com.example.linetracker.AdaptiveFlightSimulation 9304721 1000 7 7
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |

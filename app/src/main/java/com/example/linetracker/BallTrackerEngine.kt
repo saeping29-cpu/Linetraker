@@ -28,8 +28,11 @@ data class BallDetectionResult(
 
 class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: Int,
     context: Context? = null, historyHandler: Handler? = null) {
+    private val adaptiveTimingEnabled = context?.getSharedPreferences("timing_engine", Context.MODE_PRIVATE)
+        ?.getBoolean("adaptive_v19", true) ?: false
+    private val adaptiveTiming = AdaptiveTimingEngine()
     private var forest: ForestBallDetector? = if (context != null && historyHandler != null && screenWidth > screenHeight) {
-        try { ForestBallDetector(context, historyHandler) }
+        try { ForestBallDetector(context, historyHandler, adaptiveTimingEnabled) }
         catch (e: Exception) { Log.e("LineTracker", "Forest model unavailable", e); CrashDiagnostics.recoverable("forest_init", e); null }
     } else null
     private var forestFailed = false
@@ -106,7 +109,26 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 }
                 val timingTrack = detector.timingRelease()
                 val timingLine = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
-                if (zone != null && timingTrack != null && !detector.isTrajectoryBlocked()) {
+                if (adaptiveTimingEnabled) {
+                    val temporal = detector.temporalRelease()
+                    if (zone == null || detector.isTrajectoryBlocked()) {
+                        adaptiveTiming.resetPitch()
+                    } else if (temporal != null) {
+                        val pts = temporal.points()
+                        val target = timingLine.coerceIn(zone.top+3.0, zone.bottom-3.0)
+                        val raw = adaptiveTiming.forecast(temporal, zone.left.toDouble(), zone.right.toDouble(),
+                            zone.top.toDouble(), target)
+                        val last = pts.last()
+                        // Independent timing path; no estimated centers are drawn on screen.
+                        swingDetection = BallDetectionResult(
+                            (left+last.x*rw/152.0).toFloat(), (top+last.y*rh/275.0).toFloat(), 0f,
+                            raw?.call == PitchForecastModel.Call.STRIKE, 0f, 0f, false,
+                            confidence=last.score, observations=pts.map {
+                                ObservedBall(it.time,it.x.toFloat(),it.y.toFloat(),it.score)
+                            }, forecast=raw, guess=detector.guessReading(timestampMs),
+                            releaseTracked=true, releaseTrackId=temporal.id)
+                    }
+                } else if (zone != null && timingTrack != null && !detector.isTrajectoryBlocked()) {
                     val pts = timingTrack.points
                     val target = timingLine.coerceIn(zone.top+3.0, zone.bottom-3.0)
                     val raw = EarlyArrivalModel.estimate(timingTrack.id, pts,
@@ -174,7 +196,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     pitchForecast.reset()
                     activeReleaseId = -1
                 }
-                if (timingTrack != null && swingDetection?.releaseTrackId == hit.releaseId) {
+                if (!adaptiveTimingEnabled && timingTrack != null && swingDetection?.releaseTrackId == hit.releaseId) {
                     swingDetection = swingDetection?.copy(forecast = EarlyArrivalModel.select(
                         swingDetection?.forecast, forecast, hit.releaseId, timingTrack.points))
                 }
@@ -189,6 +211,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
             } catch (e: Exception) {
                 Log.e("LineTracker", "Forest inference failed", e)
                 swingDetection = null
+                adaptiveTiming.resetPitch()
                 CrashDiagnostics.recoverable("forest_inference", e)
                 pitchForecast.reset()
                 detectedStrikeZone = null
@@ -402,6 +425,8 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
     }
 
     fun reset() {
+        adaptiveTiming.resetPitch()
+        swingDetection = null
         forest?.reset()
         detectedStrikeZone = null
         pitchForecast.reset()

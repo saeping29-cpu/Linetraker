@@ -31,6 +31,11 @@ public final class ForestBallDetector {
     private final BallFrameFeatures features=new BallFrameFeatures();
     private final TentativeBallSelector selector=new TentativeBallSelector();
     private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
+    private final boolean temporalEnabled;
+    private final TemporalBallTracker temporalTracker=new TemporalBallTracker();
+    private final TemporalCandidateMap temporalMap=new TemporalCandidateMap();
+    private TemporalBallTracker.Track temporalRelease;
+    public TemporalBallTracker.Track temporalRelease(){return temporalRelease;}
     private ReleaseBallTracker.Result timingRelease;
     private BallStreak.Shape timingShape;
     public ReleaseBallTracker.Result timingRelease(){return timingRelease;}
@@ -86,7 +91,8 @@ public final class ForestBallDetector {
             observedX[n-1]=refinedX;observedY[n-1]=refinedY;
         }
     }
-    public ForestBallDetector(Context context,Handler handler) throws IOException {
+    public ForestBallDetector(Context context,Handler handler,boolean temporalEnabled) throws IOException {
+        this.temporalEnabled=temporalEnabled;
         history=new RegionFrameHistory(handler);
         model=new BallForest(new GZIPInputStream(context.getAssets().open("ball_frame_v6.dat")));
         if(model.featureCount!=BallFrameFeatures.N) throw new IOException("Unexpected v6 feature count");
@@ -165,7 +171,7 @@ public final class ForestBallDetector {
         return true;
     }
     public Detection detect(Mat rgba,int screenW,int screenH,long now) {
-        count=0;blurNs=modelNs=0;trajectoryBlocked=true;timingRelease=null;timingShape=null;
+        count=0;blurNs=modelNs=0;trajectoryBlocked=true;timingRelease=null;timingShape=null;temporalRelease=null;
         if(screenW<=0 || screenH<=0 || rgba.cols()<screenW || rgba.rows()<screenH)return null;
         if(lastWidth!=screenW || lastHeight!=screenH){reset();lastWidth=screenW;lastHeight=screenH;}
         history.prune(now);
@@ -185,7 +191,7 @@ public final class ForestBallDetector {
         if(block || sceneCut)guessDetector.reset();
         else guessDetector.update(hsvValues,zoneDetector.current(now),now);
         if(block || sceneCut){
-            selector.reset();releaseTracker.reset();remember(now);return null;
+            selector.reset();releaseTracker.reset();temporalTracker.reset();remember(now);return null;
         }
         float[] previous=past(0,now),previous2=past(1,now);
         long blurStart=System.nanoTime();
@@ -224,6 +230,11 @@ public final class ForestBallDetector {
         }
 
         ReleaseBallTracker.Result release=releaseTracker.select(candidates,zoneDetector.current(now),now);
+        if(temporalEnabled){
+            var zone=zoneDetector.current(now);
+            if(zone==null)temporalTracker.reset();
+            else temporalRelease=temporalTracker.update(temporalMap.build(candidates,pixels,previous,previous2,W,H),zone,now);
+        }
         timingRelease=release!=null?release:releaseTracker.tentative(now);
         if(timingRelease!=null){
             var pt=timingRelease.points.get(timingRelease.points.size()-1);
@@ -256,7 +267,7 @@ public final class ForestBallDetector {
         return new Detection(left+rx*(right-left)/(float)W,top+ry*(bottom-top)/(float)H,
             radius,release!=null?release.id:0,points,release!=null?timingShape:null,rx,ry);
     }
-    public void reset(){timingRelease=null;timingShape=null;history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
+    public void reset(){temporalRelease=null;temporalTracker.reset();timingRelease=null;timingShape=null;history.clear();zoneDetector.reset();guessDetector.reset();releaseTracker.reset();t1=t2=-1;selector.reset();hasScenePrevious=false;trajectoryBlocked=true;count=0;lastWidth=lastHeight=0;}
     public void close(){reset();for(Mat m:work)m.release();}
 }
 

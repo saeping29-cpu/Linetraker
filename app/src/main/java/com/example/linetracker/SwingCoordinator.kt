@@ -127,7 +127,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v18.0 early_arrival; response_ms=$latency")
+        event("armed", "v19.0 adaptive_flight; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
