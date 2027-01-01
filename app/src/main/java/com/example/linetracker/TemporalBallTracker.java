@@ -7,6 +7,9 @@ import java.util.*;
  * Current positions always correspond to actual, current-frame candidates. */
 public final class TemporalBallTracker {
     static final int LIMIT=24, MAX_OBSERVATIONS=7;
+    private final boolean earlyRecovery;
+    public TemporalBallTracker(){this(false);}
+    public TemporalBallTracker(boolean earlyRecovery){this.earlyRecovery=earlyRecovery;}
     public static final class Sample {
         public final BallTrackletSelector.Observation point;
         public final double motion, diameter, stretch, axisX, axisY;
@@ -41,13 +44,13 @@ public final class TemporalBallTracker {
     private List<Path> paths=new ArrayList<>();
     private long next=1,locked=-1,lastLocked=-1;
     public void reset(){paths.clear();locked=lastLocked=-1;}
-    private static boolean seed(Sample c,GameStrikeZoneDetector.Zone z) {
+    private boolean seed(Sample c,GameStrikeZoneDetector.Zone z) {
         var p=c.point;
-        return p.score>=.38 && c.evidence()>=.42 && c.motion>=.15 &&
+        return p.score>=.38 && c.evidence()>=.42 && c.motion>=(earlyRecovery?.25:.15) &&
             p.y>=Math.max(4,z.top-48)&&p.y<=z.top+30 &&
             Math.abs(p.x-(z.left+z.right)*.5)<Math.max(25,(z.right-z.left)*.62);
     }
-    private static double extension(Path p,Sample c){
+    private double extension(Path p,Sample c){
         var a=p.last().point;var b=c.point;long dt=b.time-a.time;
         if(dt<9||dt>(p.s.size()>=3?110:80)||b.score<.20||c.motion<.10)return -1;
         double dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
@@ -64,17 +67,21 @@ public final class TemporalBallTracker {
             cost+=.035*Math.abs(Math.log(ratio))+.007*ex;
             // Low confidence points can extend a strong hypothesis, but not create one.
             if(b.score<.38 && (p.rank<.75||ex>5+.25*d||c.motion<.32))return -1;
-        }else if(b.score<.38||c.evidence()<.40)return -1;
+        }else if(b.score<(earlyRecovery?.30:.38)||c.evidence()<.40)return -1;
         if(c.stretch>=1.8&&Double.isFinite(c.axisX)&&d>=5&&Math.abs(dx*c.axisX+dy*c.axisY)/d<.65)return -1;
         return cost;
     }
-    private static boolean eligible(Path p) {
+    private boolean eligible(Path p) {
         int n=p.s.size();if(n<2)return false;
         var a=p.s.get(0).point;var b=p.last().point;
-        if(b.time-a.time<12||b.y-a.y<3)return false;
+        if(b.time-a.time<12||b.y-a.y<(earlyRecovery?2:3))return false;
         double sum=0;int strong=0,moving=0,anchor=0;
         for(Sample s:p.s){sum+=s.evidence();if(s.point.score>=.55)strong++;if(s.motion>=.40)moving++;if(s.motion>=.35&&(s.point.score>=.70||s.motion>=.67))anchor++;}
-        if(n==2)return strong>=1&&sum/n>=.64&&moving==2&&anchor>=2;
+        if(n==2){
+            if(!earlyRecovery)return strong>=1&&sum/n>=.64&&moving==2&&anchor>=2;
+            return strong>=1&&sum/n>=.62&&moving==2&&anchor>=1&&
+                (anchor>=2||b.y-a.y>=4);
+        }
         return strong>=1&&anchor>=2&&sum/n>=.52&&moving>=Math.min(n,2)&&p.rank>=.77;
     }
     public Track update(List<Sample> samples,GameStrikeZoneDetector.Zone z,long now){
@@ -122,7 +129,7 @@ public final class TemporalBallTracker {
         }
         if(best==null)return null;
         if(other!=null&&best.id!=locked&&other.rank>=best.rank-.12)return null;
-        locked=best.id;lastLocked=now;
+        if(!earlyRecovery||best.s.size()>=3){locked=best.id;lastLocked=now;}
         return new Track(best.id,new ArrayList<>(best.s),best.rank);
     }
 }

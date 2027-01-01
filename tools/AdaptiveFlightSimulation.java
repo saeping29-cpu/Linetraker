@@ -26,7 +26,13 @@ public final class AdaptiveFlightSimulation {
         new Scenario("no_ball",40,20,40,0,4,true,true,70),
         new Scenario("fast_lower_delay",40,12,25,.03,0,true,false,40),
         new Scenario("mixed_holdout",45,15,45,.06,5,true,true,55),
-        new Scenario("fast_low_capture_age",40,5,12,.03,0,true,false,70)
+        new Scenario("fast_low_capture_age",40,5,12,.03,0,true,false,70),
+        new Scenario("fast_60fps_delay40",60,5,12,.03,0,true,false,40),
+        new Scenario("fast_60fps_delay25",60,5,12,.03,0,true,false,25),
+        new Scenario("weak_60fps_delay25",60,5,12,.12,0,true,true,25),
+        new Scenario("boundary_60fps_delay40",60,5,12,.05,3,true,true,40),
+        new Scenario("hard_clutter_mixed",45,15,45,.06,5,true,true,55),
+        new Scenario("hard_clutter_empty",45,15,45,0,4,true,true,55)
     };
     static double clamp(double x,double lo,double hi){return Math.max(lo,Math.min(hi,x));}
     static double progress(double u,int family,double pow,double curve){
@@ -48,15 +54,16 @@ public final class AdaptiveFlightSimulation {
         int staticX=56+r.nextInt(41),staticY=86+r.nextInt(37),movingX=37+r.nextInt(79),movingY=70+r.nextInt(35);
         double drift=(r.nextDouble()-.5)*.13,driftY=.02+r.nextDouble()*.16;
         boolean correlated=sc.clutter&&r.nextDouble()<.33;
+        boolean hard=sc.name.startsWith("hard_");
         long lastReady=0;
-        for(double t=phase;t<=duration;t+=cadence){
+        for(double t=phase-(hard?100:0);t<=duration;t+=cadence){
             long capture=(long)(start+Math.round(t));
             long ready=Math.max(lastReady+1,capture+sc.minAge+r.nextInt(sc.maxAge-sc.minAge+1));lastReady=ready;
             Frame frame=new Frame(capture,ready);p.frames.add(frame);
-            double q=t/duration,y=base+(228-base)*progress(q,family,power,curve);
+            double q=Math.max(0,t/duration),y=base+(228-base)*progress(q,family,power,curve);
             double x=76+(end-76)*(q/u);
             if(sc.family==3||sc.family==5)x+=(r.nextDouble()-.5)*.7+7*Math.sin(Math.PI*q/u);
-            if(!p.empty&&r.nextDouble()>=sc.drop){
+            if(t>=0&&!p.empty&&r.nextDouble()>=sc.drop){
                 int px=(int)Math.round(x+r.nextGaussian()*(sc.weak?1.1:.65)),py=(int)Math.round(y+r.nextGaussian()*(sc.weak?1.1:.65));
                 double score=sc.weak?clamp(.55+r.nextGaussian()*.19,.20,.98):clamp(.83+r.nextGaussian()*.09,.45,.98);
                 double motion=clamp(.65+r.nextGaussian()*.18,.12,1);
@@ -73,6 +80,12 @@ public final class AdaptiveFlightSimulation {
                 if(correlated){
                     frame.samples.add(new TemporalBallTracker.Sample(new BallTrackletSelector.Observation(capture,(int)(movingX+drift*t+r.nextGaussian()),(int)(movingY+driftY*t+r.nextGaussian()),.30+r.nextDouble()*.35),.22+r.nextDouble()*.35,Double.NaN,0,Double.NaN,Double.NaN));
                 }
+                if(hard && correlated && t>=-30){
+                    int xx=(int)(movingX+drift*t+r.nextGaussian());
+                    int yy=(int)(movingY+Math.max(0,t)*.35+r.nextGaussian());
+                    double ds=r.nextDouble()<.45?Double.NaN:clamp(3.5+.006*Math.max(0,t)+r.nextGaussian()*.65,2,8);
+                    frame.samples.add(new TemporalBallTracker.Sample(new BallTrackletSelector.Observation(capture,xx,yy,.43+r.nextDouble()*.36),.35+r.nextDouble()*.42,ds,1,Double.NaN,Double.NaN));
+                }
                 for(int j=0;j<5;j++){
                     int a=20+r.nextInt(112),b=45+r.nextInt(175);
                     double score=.20+r.nextDouble()*.46,motion=r.nextDouble()*.55;
@@ -88,21 +101,22 @@ public final class AdaptiveFlightSimulation {
         int observed,correct,falseTrack,earlyTrack,eligible,trueFrame;
         double sumFirst=0;
     }
-    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion){
+    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion,DeadlineLearningEngine learned){
         Outcome out=new Outcome();
         ReleaseBallTracker baseline=new ReleaseBallTracker();
-        TemporalBallTracker temporal=new TemporalBallTracker();
+        TemporalBallTracker temporal=new TemporalBallTracker(mode==9||mode==12);
         PitchForecastModel classic=new PitchForecastModel();
         StrikeDecisionPolicy policy=new StrikeDecisionPolicy();
         CrossingStabilizer smoother=new CrossingStabilizer();
+        DeadlineAwareStabilizer newer=new DeadlineAwareStabilizer();
         PitchForecastModel.Forecast pending=null,rawPending=null;
-        long due=-1,active=-1;bank.resetPitch();fusion.resetPitch();
+        long due=-1,active=-1;bank.resetPitch();fusion.resetPitch();learned.resetPitch();
         for(Frame frame:p.frames){
             long now=frame.ready;
             if(!Double.isFinite(out.dispatch)&&pending!=null&&due<=now){
                 long wake=due+3;
                 if(SwingDeadline.decide(pending,wake,(long)p.delay)==SwingDeadline.Action.FIRE&&policy.evaluate(rawPending,null,wake)==PitchForecastModel.Call.STRIKE)out.dispatch=wake;
-                pending=null;rawPending=null;due=-1;smoother.reset();
+                pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();
             }
             List<BallTrackletSelector.Observation> pts=null;long id=-1;boolean confirmed=false;
             TemporalBallTracker.Track tr=null;
@@ -128,7 +142,7 @@ public final class AdaptiveFlightSimulation {
             if(frame.trueX!=-999)out.trueFrame++;
             if(pts==null){
                 if(pending!=null&&!SwingDeadline.canBridgeMissing(pending,now,(long)p.delay,false)){
-                    pending=null;rawPending=null;due=-1;smoother.reset();
+                    pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();
                 }
                 continue;
             }
@@ -138,7 +152,7 @@ public final class AdaptiveFlightSimulation {
             if(matched){out.correct++;if(frame.t<=p.crossing-p.delay-frame.ready+frame.t)out.earlyTrack++;}else out.falseTrack++;
             if(id!=active){
                 classic.reset();active=id;
-                pending=null;rawPending=null;due=-1;smoother.reset();policy.reset();
+                pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();policy.reset();
             }
             PitchForecastModel.Forecast f;
             if(mode==0||mode==1){
@@ -149,26 +163,27 @@ public final class AdaptiveFlightSimulation {
                     if(conventional==null)conventional=classic.earlyFallback(last.time,LEFT,RIGHT,TARGET);
                     f=EarlyArrivalModel.select(f,conventional,id,pts);
                 }
-            } else if(mode>=6)f=fusion.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
+            } else if(mode>=8){f=learned.forecast(tr,LEFT,RIGHT,Z.top,TARGET);if(mode>=14)f=PitchEvidenceGuard.apply(f,tr,mode==14?1:2);}
+            else if(mode>=6)f=fusion.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             else f=bank.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             if(Double.isFinite(out.dispatch))continue;
-            if(f!=null&&f.crossed){pending=null;rawPending=null;due=-1;smoother.reset();continue;}
+            if(f!=null&&f.crossed){pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();continue;}
             if(f==null){
                 if(pending!=null&&!SwingDeadline.canBridgeMissing(pending,now,(long)p.delay,false)){
-                    pending=null;rawPending=null;due=-1;smoother.reset();
+                    pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();
                 }
                 continue;
             }
             if(policy.evaluate(f,null,now)!=PitchForecastModel.Call.STRIKE){
-                pending=null;rawPending=null;due=-1;smoother.reset();continue;
+                pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();continue;
             }
             out.eligible++;
-            var d=smoother.update(f.withCall(PitchForecastModel.Call.STRIKE),id,now,(long)p.delay).forecast;
+            var d=mode==11?f.withCall(PitchForecastModel.Call.STRIKE):mode>=10?newer.update(f.withCall(PitchForecastModel.Call.STRIKE),id,now,(long)p.delay).forecast:smoother.update(f.withCall(PitchForecastModel.Call.STRIKE),id,now,(long)p.delay).forecast;
             if(d==null){pending=null;rawPending=null;due=-1;continue;}
             var act=SwingDeadline.decide(d,now,(long)p.delay);
             if(act==SwingDeadline.Action.FIRE)out.dispatch=now;
             else if(act==SwingDeadline.Action.WAIT){pending=d;rawPending=f;due=SwingDeadline.due(d,(long)p.delay);}
-            else{pending=null;rawPending=null;due=-1;smoother.reset();}
+            else{pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();}
         }
         if(!Double.isFinite(out.dispatch)&&pending!=null&&SwingDeadline.decide(pending,due+3,(long)p.delay)==SwingDeadline.Action.FIRE&&policy.evaluate(rawPending,null,due+3)==PitchForecastModel.Call.STRIKE)out.dispatch=due+3;
         return out;
@@ -177,12 +192,13 @@ public final class AdaptiveFlightSimulation {
         Random r=new Random(seed),warm=new Random(seed^0x31fe128aL);
         AdaptiveFlightModel bank=new AdaptiveFlightModel(mode>=3,mode==4);
         AdaptiveTimingEngine fusion=new AdaptiveTimingEngine();
+        DeadlineLearningEngine learned=new DeadlineLearningEngine(mode==13);
         // Different simulated pitches (no test labels) to warm the session memory.
-        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion);
+        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion,learned);
         int strikes=0,balls=0,empty=0,good=0,wrong=0,ghost=0,fire=0,strikeFire=0,obs=0,correct=0,truth=0,early=0;
         double errors=0;
         for(int i=0;i<n;i++){
-            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion);
+            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion,learned);
             if(p.empty)empty++;else if(p.strike)strikes++;else balls++;
             obs+=o.observed;correct+=o.correct;truth+=o.trueFrame;early+=o.earlyTrack;
             if(Double.isFinite(o.dispatch)){
@@ -193,7 +209,7 @@ public final class AdaptiveFlightSimulation {
             }
         }
         System.out.printf(Locale.ROOT,"%s mode=%d strikes=%d balls=%d empty=%d good=%d fired=%d wrong=%d ghost=%d mae=%.1f matched=%d/%d observed=%d early=%d memory=%d%n",
-            sc.name,mode,strikes,balls,empty,good,fire,wrong,ghost,strikeFire==0?Double.NaN:errors/strikeFire,correct,truth,obs,early,mode>=6?fusion.trainingExamples():bank.trainingExamples());
+            sc.name,mode,strikes,balls,empty,good,fire,wrong,ghost,strikeFire==0?Double.NaN:errors/strikeFire,correct,truth,obs,early,mode>=8?learned.trainingExamples():mode>=6?fusion.trainingExamples():bank.trainingExamples());
     }
     public static void main(String[] args){
         long seed=args.length>0?Long.parseLong(args[0]):72591;

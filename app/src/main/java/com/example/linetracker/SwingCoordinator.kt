@@ -26,6 +26,10 @@ class SwingCoordinator(
     } catch (_: Exception) { null })
     private var lastCalibrationSamplePitch = -1L
     private val crossingStabilizer = CrossingStabilizer()
+    private val deadlineStabilizer = DeadlineAwareStabilizer()
+    private val timingMode = context.getSharedPreferences("timing_engine", Context.MODE_PRIVATE).let {
+        it.getInt("timing_mode", if (it.getBoolean("adaptive_v19", true)) 20 else 18)
+    }
     private var pendingReleaseId = -1L
     private var rawDecision: PitchForecastModel.Forecast? = null
     private var enabled = false
@@ -127,7 +131,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v19.0 adaptive_flight; response_ms=$latency")
+        event("armed", "v20.0 timing_mode=$timingMode; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -166,6 +170,7 @@ class SwingCoordinator(
                 scheduledAt, previous.crossingMs)
         }
         crossingStabilizer.reset()
+        deadlineStabilizer.reset()
         main.removeCallbacks(fire)
         scheduledAt = -1
         decision = null
@@ -273,7 +278,9 @@ class SwingCoordinator(
             report(if (candidate.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
             return
         }
-        val update = crossingStabilizer.update(candidate, hit.releaseTrackId, now, timingBudget(candidate))
+        val update = if (timingMode >= 20)
+            deadlineStabilizer.update(candidate, hit.releaseTrackId, now, timingBudget(candidate))
+        else crossingStabilizer.update(candidate, hit.releaseTrackId, now, timingBudget(candidate))
         val d = update.forecast
         if (d == null) { cancel("crossing_unusable"); return }
         if (update.reason == "outlier_held" || update.reason == "confirmed_shift") {

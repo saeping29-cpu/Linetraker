@@ -9,7 +9,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
-import android.widget.CheckBox
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.view.View
 import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -100,12 +102,23 @@ class MainActivity : AppCompatActivity() {
         layout.addView(statusText)
         layout.addView(btnOverlay)
         layout.addView(btnAccessibility)
-        layout.addView(CheckBox(this).apply {
+        layout.addView(RadioGroup(this).apply {
             val modes = getSharedPreferences("timing_engine", Context.MODE_PRIVATE)
-            text = "v19 실험 타격 모드 (끄면 v18)"
-            isChecked = modes.getBoolean("adaptive_v19", true)
-            setOnCheckedChangeListener { _, checked ->
-                modes.edit().putBoolean("adaptive_v19", checked).apply()
+            val selected = modes.getInt("timing_mode", if (modes.getBoolean("adaptive_v19", true)) 20 else 18)
+            val options = listOf(20 to "v20 학습 타격 (실험)", 19 to "v19 기존 타격", 18 to "v18 기존 타격")
+            val ids = mutableMapOf<Int, Int>()
+            for ((mode, label) in options) {
+                val button = RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = label
+                }
+                ids[button.id] = mode
+                addView(button)
+                if (mode == selected) check(button.id)
+            }
+            setOnCheckedChangeListener { _, checkedId ->
+                val mode = ids[checkedId] ?: return@setOnCheckedChangeListener
+                modes.edit().putInt("timing_mode", mode).putBoolean("adaptive_v19", mode >= 19).apply()
                 Toast.makeText(this@MainActivity, "다음 추적 시작 시 적용", Toast.LENGTH_SHORT).show()
             }
         })

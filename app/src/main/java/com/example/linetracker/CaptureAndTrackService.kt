@@ -530,7 +530,7 @@ class CaptureAndTrackService : Service() {
                 visionHandler.post { timingResults.arm(action-4) }
                 message("실제 타격 판정 글자가 보일 때 등록하세요")
             }
-            8 -> { swing.resetLearning(); message("타격 타이밍 학습 초기화") }
+            8 -> { swing.resetLearning(); visionHandler.post { trackerEngine.clearDeadlineLearning() }; message("타격 타이밍 학습 초기화") }
             3 -> visionHandler.post {
                 val copy = results.snapshot()
                 if (copy == null) message("내보낼 투구 데이터가 없습니다")
