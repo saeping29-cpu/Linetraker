@@ -1,6 +1,6 @@
-# v12 공 추적 및 타이밍
+# v13 공 추적 복구 및 입력 보호
 
-변경 사항과 기록 비교 방법은 [v12 설명](docs/heatmap-timing-v12.md)을 참고하세요.
+변경 사항과 기록 비교 방법은 [v13 변경 및 평가](docs/track-recovery-v13.md)을 참고하세요.
 
 # LineTracker 공 추적 v6.2
 

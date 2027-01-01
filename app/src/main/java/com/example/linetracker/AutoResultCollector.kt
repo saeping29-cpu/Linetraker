@@ -84,14 +84,17 @@ class AutoResultCollector(private val context: Context) {
                 if(hit?.releaseTracked==true && f!=null && f.pitchId!=completedId && !f.crossed && f.etaMs in 0.0..160.0){
                     if(pendingId!=f.pitchId){
                         flushUnknown()
+                        gate.disarm()
+                    }
+                    if(gate.pitch(f.pitchId,f.crossingMs,now) && pendingId!=f.pitchId){
                         pendingId=f.pitchId;pending=JSONObject().apply {
                             put("session_id",session);put("pitch_id",f.pitchId)
                             put("first_elapsed_ms",f.firstMs);put("samples",JSONArray())
                         }
                         sampleCount=0
                     }
+                    if(pendingId==f.pitchId) {
                     pendingCross=f.crossingMs
-                    gate.pitch(f.pitchId,f.crossingMs,now)
                     val row=JSONObject().apply {
                         put("t_ms",now)
                         val observed=hit.observations.lastOrNull()
@@ -106,9 +109,10 @@ class AutoResultCollector(private val context: Context) {
                     if(f.rawStrikeProbability.isFinite() && f.etaMs in 65.0..95.0 && pending?.has("calibration")!=true){
                         pending?.put("calibration",JSONObject().put("raw_probability",f.rawStrikeProbability).put("eta_ms",f.etaMs))
                     }
+                    }
                 }
                 val label=gate.update(templates.match(bytes),now)
-                if(label!=0&&pending!=null){
+                if(label!=0&&pending!=null&&gate.matches(pendingId)){
                     pending?.put("actual_strike",if(label==2)1 else 0)
                     pending?.put("label_source","user_calibrated_result_template")
                     writePending()

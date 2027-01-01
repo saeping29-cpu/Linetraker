@@ -29,7 +29,7 @@ public final class ForestBallDetector {
     private final Mat cameraSmall=new Mat();
     private final RegionFrameHistory history;
     private final BallFrameFeatures features=new BallFrameFeatures();
-    private final FrameBallSelector selector=new FrameBallSelector();
+    private final TentativeBallSelector selector=new TentativeBallSelector();
     private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
     private final GameStrikeZoneDetector zoneDetector=new GameStrikeZoneDetector();
     private final GameGuessHitDetector guessDetector=new GameGuessHitDetector();
@@ -42,7 +42,6 @@ public final class ForestBallDetector {
         redLow=new Mat(),redHigh=new Mat(),redMask=new Mat();
     private final Mat[] work={scaled,image,gray,fl,base,blur,diff,dog,motion,motionRank,dilated,kernel,hsv,
         smallBase,smallBlur,sceneSmall,scenePrevious,sceneDelta,redLow,redHigh,redMask,cameraSmall};
-    private final double[] localScores=new double[9];
     private final float[] pixels=new float[N],dogValues=new float[N],
         motionValues=new float[N],rankValues=new float[N],dilatedValues=new float[N],
         feature=new float[BallFrameFeatures.N];
@@ -219,23 +218,14 @@ public final class ForestBallDetector {
         }
 
         ReleaseBallTracker.Result release=releaseTracker.select(candidates,zoneDetector.current(now),now);
-        BallTrackletSelector.Observation fallback=selector.select(candidates,now,false,false);
-        if(release==null && (releaseTracker.locked() || fallback==null)){modelNs=System.nanoTime()-modelStart;remember(now);return null;}
+        BallTrackletSelector.Observation fallback=selector.select(candidates);
+        // Tentative points are for display only and cannot drive a swing.
+        if(release==null && fallback==null){modelNs=System.nanoTime()-modelStart;remember(now);return null;}
         List<BallTrackletSelector.Observation> points=release!=null?release.points:Collections.singletonList(fallback);
         BallTrackletSelector.Observation hit=points.get(points.size()-1);
+        // Report the measured peak. Local forest rescoring did not improve
+        // held-out detection and adds eight descriptor evaluations per lock.
         float rx=hit.x,ry=hit.y;
-        if(release!=null && hit.x>0 && hit.x<W-1 && hit.y>0 && hit.y<H-1){
-            int i=0;
-            for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
-                if(dx==0 && dy==0)localScores[i++]=hit.score;
-                else {
-                    features.fill(feature,pixels,hsvValues,previous,previous2,dogValues,motionValues,hit.x+dx,hit.y+dy);
-                    localScores[i++]=model.predict(feature);
-                }
-            }
-            BallHeatmapRefiner.Center center=BallHeatmapRefiner.center(hit.x,hit.y,localScores);
-            rx=center.x;ry=center.y;
-        }
         modelNs=System.nanoTime()-modelStart;
         remember(now);
         float radius=ringRadius.estimate(pixels,W,H,hit.x,hit.y)*

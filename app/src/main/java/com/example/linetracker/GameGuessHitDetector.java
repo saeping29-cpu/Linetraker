@@ -29,7 +29,7 @@ public final class GameGuessHitDetector {
         }
         public boolean matches(PitchForecastModel.Forecast f) {
             // A mark from a previous pitch must not override this pitch.
-            return f!=null && firstMs>=f.firstMs-250 && firstMs<=f.crossingMs;
+            return f!=null && firstMs>=f.firstMs-80 && firstMs<=f.crossingMs-8;
         }
     }
 

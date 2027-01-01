@@ -88,10 +88,10 @@ jobs:
           mkdir -p /tmp/result-tests
           javac -d /tmp/result-tests app/src/main/java/com/example/linetracker/{ResultTemplate,PitchResultGate}.java tools/ResultCollectionTest.java
           java -cp /tmp/result-tests com.example.linetracker.ResultCollectionTest
-      - name: Test local heatmap and capture clock
+      - name: Test tentative recovery and capture clock
         run: |
           mkdir -p /tmp/enhancement-tests
-          javac -d /tmp/enhancement-tests app/src/main/java/com/example/linetracker/{BallHeatmapRefiner,FrameCaptureClock}.java tools/EnhancementTest.java
+          javac -d /tmp/enhancement-tests app/src/main/java/com/example/linetracker/{FrameCaptureClock,BallTrackletSelector,TentativeBallSelector}.java tools/EnhancementTest.java
           java -cp /tmp/enhancement-tests com.example.linetracker.EnhancementTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets

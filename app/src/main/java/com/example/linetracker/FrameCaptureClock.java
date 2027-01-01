@@ -1,19 +1,21 @@
 package com.example.linetracker;
 
-/** Convert a producer timestamp only after it repeatedly matches the monotonic clock.
- * Android producers may use different time bases. Fall back to acquisition time if unverified. */
+/** Convert producer timestamps only after they match the monotonic clock. */
 public final class FrameCaptureClock {
     private long last=-1;
     private int valid;
-    public void reset(){last=-1;valid=0;}
+    private boolean everVerified;
+    public void reset(){last=-1;valid=0;everVerified=false;}
     public boolean verified(){return valid>=3;}
     public long captureMs(long imageNs,long monotonicNs,long elapsedMs){
         if(imageNs<=0 || monotonicNs<imageNs || monotonicNs-imageNs>500_000_000L){
-            reset();return elapsedMs;
+            last=-1;valid=0;
+            return everVerified ? -1 : elapsedMs;
         }
-        if(last>=0 && imageNs<last){reset();}
+        if(last>=0 && imageNs<last){last=-1;valid=0;}
         if(imageNs!=last){valid=Math.min(3,valid+1);last=imageNs;}
-        if(!verified())return elapsedMs;
+        if(!verified())return everVerified ? -1 : elapsedMs;
+        everVerified=true;
         return Math.max(0,elapsedMs-(monotonicNs-imageNs)/1_000_000L);
     }
 }

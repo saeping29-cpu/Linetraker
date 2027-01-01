@@ -43,7 +43,7 @@ public final class StrikeDecisionPolicyTest {
         check(p.evaluate(f(2,ball,true,8),yellow2,1055)==ball,"strong ball not overridden");
         p.reset();
         var greenOne=cue(60,1010,1010);
-        check(p.evaluate(f(4,strike,true,5),greenOne,1050)==ball,"one green blocks while visible");
+        check(p.evaluate(f(4,strike,true,5),greenOne,1050)==uncertain,"one green pauses while visible");
         check(p.evaluate(f(4,strike,true,5),null,1055)==strike,"unconfirmed green not latched");
         p.reset();
         var next=new PitchForecastModel.Forecast(3,1400,1450,1550,190,75,5,100,2,1,0,4,strike,false,true);

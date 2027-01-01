@@ -99,7 +99,7 @@ class SwingCoordinator(
         }
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v12.0 strike_only; response_ms=$latency")
+        event("armed", "v13.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -153,7 +153,7 @@ class SwingCoordinator(
             diagnostic("scene_blocked", "camera_or_scene_changed")
             return
         }
-        if (hit == null) {
+        if (hit == null || !hit.releaseTracked) {
             val pending = decision
             if (SwingDeadline.canBridgeMissing(pending, now, latency, false)) {
                 // Keep the last measured strike reservation across a short miss.

@@ -80,6 +80,7 @@ class CaptureAndTrackService : Service() {
     private var targetY = 0.60f
     private val responseCalibration = SwingTimingModel.ResponseCalibration()
     private val captureClock = FrameCaptureClock()
+    private var rejectedFrame = false
     private var responseMs = 70L
     private data class SwingFrame(val time: Long, val hit: BallDetectionResult?, val blocked: Boolean,
         val guess: GameGuessHitDetector.Reading?)
@@ -187,7 +188,7 @@ class CaptureAndTrackService : Service() {
             onToggleTracking = { active ->
                 if (!active) disarmSwing()
                 isTrackingActive = false
-                visionHandler.post { captureClock.reset(); trackerEngine.reset() }
+                visionHandler.post { captureClock.reset(); rejectedFrame = false; trackerEngine.reset() }
                 hudView.updateDetection(null)
                 hudView.visibility = if (active) android.view.View.VISIBLE else android.view.View.GONE
                 isTrackingActive = active
@@ -272,6 +273,18 @@ class CaptureAndTrackService : Service() {
 
                 val now = SystemClock.elapsedRealtime()
                 val capturedAt = captureClock.captureMs(image.timestamp, System.nanoTime(), now)
+                if (capturedAt < 0 || now - capturedAt > PitchForecastModel.MAX_FRAME_AGE_MS) {
+                    if (!rejectedFrame) {
+                        rejectedFrame = true
+                        trackerEngine.reset()
+                        if (isAutoSwingEnabled) {
+                            latestSwingFrame.set(SwingFrame(now, null, true, null))
+                            if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
+                        }
+                    }
+                    return@setOnImageAvailableListener
+                }
+                rejectedFrame = false
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 require(buffer.isDirect && FrameInputLayout.fits(screenWidth, screenHeight,

@@ -108,7 +108,7 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     return null
                 }
                 val line = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
-                if (hit.releaseId != activeReleaseId) {
+                if (hit.releaseId > 0 && hit.releaseId != activeReleaseId) {
                     pitchForecast.reset()
                     activeReleaseId = hit.releaseId
                     cachedPreview = null
@@ -116,7 +116,13 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                 }
                 var forecast: PitchForecastModel.Forecast? = null
                 var early: PitchForecastModel.Preview? = null
-                if (zone != null && line >= zone.top && line <= zone.bottom) {
+                if (hit.releaseId <= 0) {
+                    // Tentative positions are display-only. Preserve a short
+                    // gap in the last confirmed trajectory without adding them.
+                    pitchForecast.missing(timestampMs)
+                    cachedPreview = null
+                    previewAt = -1L
+                } else if (zone != null && line >= zone.top && line <= zone.bottom) {
                     // Seed with the measured release track once acquired. Repeated timestamps
                     // are ignored by the model, so each measured frame is used only once.
                     for (i in hit.observedTimes.indices) {

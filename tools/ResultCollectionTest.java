@@ -16,6 +16,10 @@ public final class ResultCollectionTest {
   g.pitch(2,1500,1400);check(g.update(2,1510)==0&&g.update(2,1550)==0,"stale label rejected");
   g.update(0,1560);g.update(0,1700);g.update(0,1850);g.update(0,1900);g.pitch(3,2000,1900);
   check(g.update(1,2010)==0&&g.update(1,2040)==1,"next pitch");
+  check(g.matches(3),"result belongs to armed pitch");
+  g.disarm();check(!g.matches(3),"disarm invalidates old result");
+  check(!g.pitch(0,2100,2000),"invalid pitch rejected");
+  check(!g.pitch(4,3000,2000),"distant crossing rejected");
   System.out.println("ResultCollectionTest PASS");
  }
 }

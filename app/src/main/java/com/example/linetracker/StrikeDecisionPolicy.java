@@ -32,10 +32,13 @@ public final class StrikeDecisionPolicy {
                 // a sustained cue is retained after it disappears.
             }
         }
-        if (latchedCue == PitchForecastModel.Call.BALL &&
-                (confirmed || (cue!=null && cue.valid(now) && cue.matches(f) &&
-                 cue.call==PitchForecastModel.Call.BALL)))
+        // A single green frame pauses input. Only a sustained cue is
+        // retained as the ball call after the mark disappears.
+        if (latchedCue == PitchForecastModel.Call.BALL && confirmed)
             return PitchForecastModel.Call.BALL;
+        if (cue!=null && cue.valid(now) && cue.matches(f) &&
+            cue.call==PitchForecastModel.Call.BALL)
+            return PitchForecastModel.Call.UNCERTAIN;
         if (f.call == PitchForecastModel.Call.BALL) return PitchForecastModel.Call.BALL;
         if (calibration != null && calibration.applies(f)) {
             if (!calibration.accepts(f)) return PitchForecastModel.Call.UNCERTAIN;
