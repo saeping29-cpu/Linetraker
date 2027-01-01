@@ -33,6 +33,7 @@ public final class ForestBallDetector {
     private final ReleaseBallTracker releaseTracker=new ReleaseBallTracker();
     private final boolean temporalEnabled;
     private final boolean enhanced;
+    private final NeuralPatchModel neural;
     private final TemporalMotionAttention attention=new TemporalMotionAttention();
     private final float[] attentionValues=new float[N],attentionPeaks=new float[N];
     private final boolean[] originalChosen=new boolean[N];
@@ -100,8 +101,18 @@ public final class ForestBallDetector {
         this(context,handler,temporalEnabled,false);
     }
     public ForestBallDetector(Context context,Handler handler,boolean temporalEnabled,boolean enhanced) throws IOException {
+        this(context,handler,temporalEnabled,enhanced,false);
+    }
+    public ForestBallDetector(Context context,Handler handler,boolean temporalEnabled,boolean enhanced,boolean neuralEnabled) throws IOException {
         this.temporalEnabled=temporalEnabled;
         this.enhanced=enhanced;
+        NeuralPatchModel loaded=null;
+        if(neuralEnabled)try {
+            loaded=new NeuralPatchModel(java.util.Base64.getMimeDecoder().wrap(context.getAssets().open("neural_patch_v1.b64")));
+        } catch(IOException | IllegalArgumentException e) {
+            android.util.Log.w("LineTracker","Neural patch model unavailable; using v22",e);
+        }
+        neural=loaded;
         temporalTracker=new TemporalBallTracker(false,enhanced);
         history=new RegionFrameHistory(handler);
         model=new BallForest(new GZIPInputStream(context.getAssets().open("ball_frame_v6.dat")));
@@ -260,6 +271,11 @@ public final class ForestBallDetector {
                     features.fill(feature,pixels,hsvValues,previous,previous2,dogValues,motionValues,x,y);
                     double score=model.predict(feature);count++;extra++;
                     if(score>=.20)temporalCandidates.add(new BallTrackletSelector.Observation(now,x,y,score));
+                }
+                if(neural!=null){
+                    List<BallTrackletSelector.Observation> ranked=new ArrayList<>(temporalCandidates.size());
+                    for(var p:temporalCandidates)ranked.add(neural.rescore(p,pixels,previous,previous2,W,H));
+                    temporalCandidates=ranked;
                 }
                 temporalRelease=temporalTracker.update(temporalMap.build(temporalCandidates,pixels,
                     previous,previous2,W,H,attentionValues),zone,now);
