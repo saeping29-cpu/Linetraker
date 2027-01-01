@@ -5,11 +5,11 @@ Usage: python prepare_temporal_replay.py video labels kind > /tmp/replay.bin
 import json,sys,subprocess,struct
 import numpy as np
 from scipy.ndimage import gaussian_filter, maximum_filter
-video, labels, kind=sys.argv[1:]
+video, labels, kind=sys.argv[1:4]
 W,H=152,275
 rows=json.load(open(labels))['labels']
 by={a['frame']:a for a in rows}
-bound=62 if kind=='land' else 47
+bound=0 if len(sys.argv)>4 and sys.argv[4]=='--all' else (62 if kind=='land' else 47)
 vf='crop=152:275:404:130,format=rgb24' if kind=='land' else 'scale=152:275:flags=bilinear,format=rgb24'
 proc=subprocess.Popen(['ffmpeg','-v','error','-i',video,'-vf',vf+',setpts=N','-fps_mode','passthrough','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],stdout=subprocess.PIPE)
 past=None;out=sys.stdout.buffer;i=0
