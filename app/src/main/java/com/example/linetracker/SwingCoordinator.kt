@@ -131,7 +131,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v20.0 timing_mode=$timingMode; response_ms=$latency")
+        event("armed", "timing_mode=$timingMode; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }

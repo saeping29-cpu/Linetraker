@@ -32,7 +32,11 @@ public final class AdaptiveFlightSimulation {
         new Scenario("weak_60fps_delay25",60,5,12,.12,0,true,true,25),
         new Scenario("boundary_60fps_delay40",60,5,12,.05,3,true,true,40),
         new Scenario("hard_clutter_mixed",45,15,45,.06,5,true,true,55),
-        new Scenario("hard_clutter_empty",45,15,45,0,4,true,true,55)
+        new Scenario("hard_clutter_empty",45,15,45,0,4,true,true,55),
+        new Scenario("slow_capture_30fps",30,30,65,.08,5,true,true,70),
+        new Scenario("fast_90fps",90,5,15,.03,0,true,false,40),
+        new Scenario("delayed_frames",45,55,85,.05,1,true,false,70),
+        new Scenario("high_input_latency",60,8,20,.03,0,true,false,110)
     };
     static double clamp(double x,double lo,double hi){return Math.max(lo,Math.min(hi,x));}
     static double progress(double u,int family,double pow,double curve){
@@ -101,7 +105,7 @@ public final class AdaptiveFlightSimulation {
         int observed,correct,falseTrack,earlyTrack,eligible,trueFrame;
         double sumFirst=0;
     }
-    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion,DeadlineLearningEngine learned){
+    static Outcome run(Pitch p,int mode,AdaptiveFlightModel bank,AdaptiveTimingEngine fusion,DeadlineLearningEngine learned,CrossingErrorCalibration calibration){
         Outcome out=new Outcome();
         ReleaseBallTracker baseline=new ReleaseBallTracker();
         TemporalBallTracker temporal=new TemporalBallTracker(mode==9||mode==12);
@@ -151,7 +155,7 @@ public final class AdaptiveFlightSimulation {
             boolean matched=frame.trueX!=-999&&Math.hypot(last.x-frame.trueX,last.y-frame.trueY)<=2;
             if(matched){out.correct++;if(frame.t<=p.crossing-p.delay-frame.ready+frame.t)out.earlyTrack++;}else out.falseTrack++;
             if(id!=active){
-                classic.reset();active=id;
+                classic.reset();calibration.resetPitch();active=id;
                 pending=null;rawPending=null;due=-1;smoother.reset();newer.reset();policy.reset();
             }
             PitchForecastModel.Forecast f;
@@ -163,7 +167,8 @@ public final class AdaptiveFlightSimulation {
                     if(conventional==null)conventional=classic.earlyFallback(last.time,LEFT,RIGHT,TARGET);
                     f=EarlyArrivalModel.select(f,conventional,id,pts);
                 }
-            } else if(mode>=8){f=learned.forecast(tr,LEFT,RIGHT,Z.top,TARGET);if(mode>=14)f=PitchEvidenceGuard.apply(f,tr,mode==14?1:2);}
+            } else if(mode>=8){f=learned.forecast(tr,LEFT,RIGHT,Z.top,TARGET);if(mode==28)f=calibration.update(tr,f,LEFT,RIGHT,TARGET,1);
+                if(mode>=14)f=PitchEvidenceGuard.apply(f,tr,mode==14?1:2);}
             else if(mode>=6)f=fusion.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             else f=bank.forecast(tr,LEFT,RIGHT,Z.top,TARGET);
             if(Double.isFinite(out.dispatch))continue;
@@ -194,11 +199,12 @@ public final class AdaptiveFlightSimulation {
         AdaptiveTimingEngine fusion=new AdaptiveTimingEngine();
         DeadlineLearningEngine learned=new DeadlineLearningEngine(mode==13);
         // Different simulated pitches (no test labels) to warm the session memory.
-        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion,learned);
+        if(mode==4||mode==6)for(int i=0;i<160;i++)run(generate(warm,sc,i),mode,bank,fusion,learned,new CrossingErrorCalibration());
+        CrossingErrorCalibration calibration=new CrossingErrorCalibration();
         int strikes=0,balls=0,empty=0,good=0,wrong=0,ghost=0,fire=0,strikeFire=0,obs=0,correct=0,truth=0,early=0;
         double errors=0;
         for(int i=0;i<n;i++){
-            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion,learned);
+            var p=generate(r,sc,i+1000);var o=run(p,mode,bank,fusion,learned,calibration);
             if(p.empty)empty++;else if(p.strike)strikes++;else balls++;
             obs+=o.observed;correct+=o.correct;truth+=o.trueFrame;early+=o.earlyTrack;
             if(Double.isFinite(o.dispatch)){
