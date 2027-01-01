@@ -43,6 +43,72 @@ public final class SwingTimingModel {
         }
         public void reset(){direction=run=0;}
     }
+    /** Learns a bounded effective timing correction, separate from the base delay.
+     * Buckets use projected approach speed, not real mph or pitch name. */
+    public static final class AdaptiveResponse {
+        private final int[] offset=new int[3],count=new int[3];
+        public static int bucket(double speed){return speed<.35?0:speed<.75?1:2;}
+        public void load(int b,int v,int n){offset[b]=Math.max(-60,Math.min(60,v));count[b]=Math.max(0,Math.min(1000,n));}
+        public int offset(int b){return offset[b];}
+        public int count(int b){return count[b];}
+        public long effective(long base,double speed){
+            int b=bucket(speed),sum=0,n=0;
+            for(int i=0;i<3;i++)if(i!=b&&count[i]>0){sum+=offset[i];n++;}
+            int correction=count[b]>0?offset[b]:(n==0?0:Math.round(sum/(2f*n)));
+            return Math.max(0,Math.min(150,base+correction));
+        }
+        public void rate(long base,double speed,int feedback){
+            int b=bucket(speed);
+            if(count[b]==0)offset[b]=(int)(effective(base,speed)-base);
+            if(feedback!=0)offset[b]=Math.max(-60,Math.min(60,offset[b]+Integer.signum(feedback)*4));
+            count[b]=Math.min(1000,count[b]+1);
+        }
+        public void reset(){java.util.Arrays.fill(offset,0);java.util.Arrays.fill(count,0);}
+    }
+    /** Stable, newly appearing timing label matched to one sent gesture.
+     * 0=unknown, 1=early, 2=on-time, 3=late. */
+    public static final class FeedbackGate {
+        private long id=-1,first=-1,last=-1;
+        private int label,frames;
+        private boolean clear,consumed;
+        public void reset(){id=first=last=-1;label=frames=0;clear=consumed=false;}
+        public int observe(long ticket,long sent,long crossing,long now,int match){
+            if(last>=0&&(now<=last||now-last>180)){label=frames=0;first=-1;clear=false;}
+            last=now;
+            if(ticket!=id){id=ticket;consumed=false;frames=0;first=-1;label=0;}
+            if(match==0){clear=true;label=frames=0;first=-1;return 0;}
+            if(ticket<0){clear=false;label=frames=0;return 0;}
+            if(match!=label){label=match;frames=1;first=now;}else frames++;
+            if(consumed||!clear||frames<2||now-first<25||first<sent||
+                first<crossing-30||now<sent+250||now>crossing+2000)return 0;
+            consumed=true;clear=false;return label;
+        }
+    }
+    /** Reject visually indistinguishable templates and ambiguous matches. */
+    public static final class FeedbackTemplates {
+        private final byte[][] items;
+        public FeedbackTemplates(byte[] early,byte[] good,byte[] late){
+            items=new byte[][]{early,good,late};
+        }
+        private static double distance(byte[] a,byte[] b){
+            if(a==null||b==null||a.length!=b.length||a.length==0)return Double.POSITIVE_INFINITY;
+            double d=0;for(int i=0;i<a.length;i++)d+=Math.abs((a[i]&255)-(b[i]&255));return d/a.length;
+        }
+        public boolean ready(){
+            for(int i=0;i<3;i++){
+                if(items[i]==null||items[i].length!=864)return false;
+                for(int j=0;j<i;j++)if(distance(items[i],items[j])<14)return false;
+            }
+            return true;
+        }
+        public int match(byte[] frame){
+            if(!ready()||frame==null||frame.length!=864)return 0;
+            double best=Double.POSITIVE_INFINITY,second=best;int id=0;
+            for(int i=0;i<3;i++){double d=distance(frame,items[i]);
+                if(d<best){second=best;best=d;id=i+1;}else second=Math.min(second,d);}
+            return best<=18&&second-best>=9?id:0;
+        }
+    }
     public void reset() { points.clear(); lastSeen=-1; fired=false; }
     public void missing(long now) {
         if(lastSeen>=0 && now-lastSeen>MAX_GAP_MS) points.clear();

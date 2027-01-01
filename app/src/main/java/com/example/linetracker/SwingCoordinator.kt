@@ -32,7 +32,21 @@ class SwingCoordinator(
     private var targetY = 0.60f
     private var latency = 70L
     private val schedulerLead = SchedulerLead()
-    private fun timingBudget() = (latency + schedulerLead.milliseconds()).coerceAtMost(150L)
+    private val learning = SwingTimingModel.AdaptiveResponse().apply {
+        for (i in 0..2) load(i, prefs.getInt("offset_$i",0), prefs.getInt("count_$i",0))
+    }
+    data class FeedbackTicket(val pitch:Long, val sent:Long, val crossing:Long, val speed:Double, val learnable:Boolean)
+    @Volatile var feedbackTicket: FeedbackTicket? = null
+        private set
+    private fun timingBudget(f: PitchForecastModel.Forecast? = decision): Long =
+        (learning.effective(latency, f?.velocityY ?: .5) + schedulerLead.milliseconds()).coerceAtMost(150L)
+    fun resetLearning() {
+        learning.reset()
+        val edit=prefs.edit()
+        for(i in 0..2) edit.remove("offset_$i").remove("count_$i")
+        edit.apply()
+        feedbackTicket=null; rated=true
+    }
     private var decision: PitchForecastModel.Forecast? = null
     private var latestGuess: GameGuessHitDetector.Reading? = null
     private var loggedGuessFirst = -1L
@@ -87,12 +101,14 @@ class SwingCoordinator(
         !prefs.getString("package", null).isNullOrBlank()
     fun saveTarget(x: Float, y: Float, pkg: String) {
         setEnabled(false)
+        if (prefs.getString("package",null)!=pkg) resetLearning()
         prefs.edit().putFloat("x", x.coerceIn(0f, 1f)).putFloat("y", y.coerceIn(0f, 1f))
             .putString("package", pkg).apply()
     }
     fun setEnabled(value: Boolean): Boolean {
         cancel()
         enabled = false
+        feedbackTicket=null; rated=true
         strikePolicy.reset()
         if (!value) {
             report("자동 타격 꺼짐")
@@ -108,7 +124,7 @@ class SwingCoordinator(
         schedulerLead.reset()
         enabledAt = SystemClock.elapsedRealtime()
         enabled = true
-        event("armed", "v15.0 strike_only; response_ms=$latency")
+        event("armed", "v16.0 strike_only; response_ms=$latency")
         report("자동 타격 대기")
         return true
     }
@@ -118,11 +134,26 @@ class SwingCoordinator(
         cancel()
         if (enabled) { enabledAt = SystemClock.elapsedRealtime(); report("설정 변경 · 대기") }
     }
-    fun feedback(value: Int): Boolean {
+    fun feedback(value: Int, automatic: Boolean = false, ticket: FeedbackTicket? = feedbackTicket): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (lastDispatchAt < 0 || now-lastDispatchAt < 700 || now-lastDispatchAt > 12000 || rated) return false
+        val current = feedbackTicket ?: return false
+        if (ticket != current || rated || now-current.sent < (if(automatic) 250L else 700L) ||
+            now-current.sent > (if(automatic) 2500L else 12000L)) return false
         rated = true
-        event("user_feedback", when { value < 0 -> "early"; value > 0 -> "late"; else -> "on_time" })
+        feedbackTicket=null
+        val label=when { value < 0 -> "early"; value > 0 -> "late"; else -> "on_time" }
+        if (current.learnable) {
+            learning.rate(latency,current.speed,value)
+            val edit=prefs.edit()
+            for(i in 0..2) edit.putInt("offset_$i",learning.offset(i)).putInt("count_$i",learning.count(i))
+            edit.apply()
+        }
+        val effective=learning.effective(latency,current.speed)
+        event(if(automatic) "auto_feedback" else "user_feedback",
+            "$label; pitch=${current.pitch}; bucket=${SwingTimingModel.AdaptiveResponse.bucket(current.speed)}; learned=${current.learnable}; effective_ms=$effective")
+        report(if(current.learnable) "타격 피드백 반영 · ${effective}ms" else "타격 결과 기록 · 불확실한 궤적은 학습 제외")
+        // Replan a currently pending pitch with the new correction, if any.
+        if(decision!=null) { main.removeCallbacks(fire); dispatch() }
         return true
     }
     private fun cancel() {
@@ -146,12 +177,6 @@ class SwingCoordinator(
         val pendingRaw = rawDecision
         if (pendingRaw != null &&
             strikePolicy.evaluate(pendingRaw, latestGuess, now) != PitchForecastModel.Call.STRIKE) cancel()
-        if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
-            cancel()
-            diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
-            report("프레임 처리 지연 · 대기")
-            return
-        }
         val pkg = prefs.getString("package", null)
         if (pkg == null || AutoSwingAccessibilityService.instance?.foregroundPackage != pkg) {
             setEnabled(false); report("대상 게임 변경 · 자동 타격 해제"); return
@@ -160,6 +185,11 @@ class SwingCoordinator(
             cancel()
             strikePolicy.reset()
             diagnostic("scene_blocked", "camera_or_scene_changed")
+            return
+        }
+        if (t > now || now-t > PitchForecastModel.MAX_FRAME_AGE_MS) {
+            diagnostic("stale_frame", "capture_to_decision_ms=${now-t}")
+            if (!SwingDeadline.canBridgeMissing(decision, now, timingBudget(), false)) cancel()
             return
         }
         if (hit == null || !hit.releaseTracked) {
@@ -187,7 +217,7 @@ class SwingCoordinator(
         val call = strikePolicy.evaluate(raw, latestGuess, now)
         val d = raw?.withCall(call)
         // Predictions are computed on the vision thread from every measured frame.
-        if (d == null || d.firstMs < enabledAt || kotlin.math.abs(hit.predictedImpactY / height - targetY) > .002f) {
+        if (d == null || d.firstMs < enabledAt) {
             cancel()
             if (d == null) diagnostic("no_forecast", "score=${hit.confidence}; frame_age_ms=${now-t}")
             else diagnostic("forecast_not_ready", "first_ms=${d.firstMs}; enabled_ms=$enabledAt")
@@ -215,9 +245,9 @@ class SwingCoordinator(
             report(if (d.call == PitchForecastModel.Call.BALL) "예상 볼 · 타격 안 함" else "경계구 · 판정 대기")
             return
         }
-        val plan = SwingDeadline.plan(d, timingBudget(), now)
+        val plan = SwingDeadline.plan(d, timingBudget(d), now)
         val due = plan.dispatchMs
-        when (SwingDeadline.decide(d, now, timingBudget())) {
+        when (SwingDeadline.decide(d, now, timingBudget(d))) {
             SwingDeadline.Action.EXPIRED -> {
                 cancel()
                 // Distinguish a late trajectory prediction from loss of a frame.
@@ -242,9 +272,9 @@ class SwingCoordinator(
                 rawDecision = raw
                 if (lastScheduledPitch != d.pitchId) {
                     lastScheduledPitch = d.pitchId
-                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=$latency; scheduler_lead_ms=${schedulerLead.milliseconds()}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
+                    event("strike_scheduled", "eta_ms=${d.etaMs.toInt()}; input_delay_ms=${learning.effective(latency,d.velocityY)}; scheduler_lead_ms=${schedulerLead.milliseconds()}; frame_age_ms=${plan.frameAgeMs}", due, d.crossingMs)
                 }
-                if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 1) {
+                if (scheduledAt < 0 || kotlin.math.abs(scheduledAt-due) >= 4) {
                     main.removeCallbacks(fire)
                     scheduledAt = due
                     main.postDelayed(fire, (due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -265,9 +295,9 @@ class SwingCoordinator(
             (lastAttemptAt >= 0 && now-lastAttemptAt < 500)) {
             cancel(); return
         }
-        val plan = SwingDeadline.plan(d, timingBudget(), now)
+        val plan = SwingDeadline.plan(d, timingBudget(d), now)
         val due = plan.dispatchMs
-        when (SwingDeadline.decide(d, now, timingBudget())) {
+        when (SwingDeadline.decide(d, now, timingBudget(d))) {
             SwingDeadline.Action.WAIT -> {
                 scheduledAt = due
                 main.postDelayed(fire, (due-SystemClock.elapsedRealtime()).coerceAtLeast(0))
@@ -294,20 +324,24 @@ class SwingCoordinator(
         lastAttemptAt = now
         cancel()
         val dispatchStart = SystemClock.elapsedRealtime()
-        if (SwingDeadline.decide(d, dispatchStart, timingBudget()) != SwingDeadline.Action.FIRE) {
+        if (SwingDeadline.decide(d, dispatchStart, timingBudget(d)) != SwingDeadline.Action.FIRE) {
             event("expired_at_input", "dispatch_start_ms=$dispatchStart", due, d.crossingMs, dispatchStart-due)
             return
         }
         val accepted = service.performSwingTap(x, y, pkg) { state, duration ->
             if (!closed) {
-                if (state != "completed") rated = true
+                if (state != "completed" && feedbackTicket?.pitch == d.pitchId) { rated = true; feedbackTicket=null }
                 event("gesture_$state", "gesture_duration_ms=$duration", due, d.crossingMs)
                 report(if (state == "completed") "터치 전달 완료" else "터치 취소")
             }
         }
-        if (accepted) { lastDispatchAt = dispatchStart; rated = false }
+        if (accepted) {
+            lastDispatchAt = dispatchStart; rated = false
+            feedbackTicket=FeedbackTicket(d.pitchId,dispatchStart,d.crossingMs,d.velocityY,
+                d.samples>=3 && d.residual<=4 && d.xUncertainty<=12 && dispatchStart-d.observedAtMs<=65 && dispatchStart-due<=12)
+        }
         event(if (accepted) "dispatch" else "rejected",
-            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=$latency; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
+            "dispatch_start_ms=$dispatchStart; frame_age_ms=${dispatchStart-d.observedAtMs}; input_delay_ms=${learning.effective(latency,d.velocityY)}; scheduler_lead_ms=${schedulerLead.milliseconds()}; timing_budget_ms=${plan.inputDelayMs}; crossing_x=${d.crossingX}; uncertainty=${d.xUncertainty}",
             due, d.crossingMs, dispatchStart-due)
         report(if (accepted) "타격 터치 전송" else "터치 전송 실패")
     }

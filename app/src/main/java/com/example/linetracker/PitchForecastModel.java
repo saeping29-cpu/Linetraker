@@ -10,7 +10,7 @@ public final class PitchForecastModel {
     // Allow a bounded processing delay; the deadline policy still rejects
     // gestures after the crossing or outside its 24 ms late window.
     public static final long MAX_FRAME_AGE_MS=90;
-    private static final long MAX_GAP=110, NEW_PITCH_GAP=500, WINDOW=210;
+    private static final long MAX_GAP=125, NEW_PITCH_GAP=500, WINDOW=260;
     private static final int MAX_POINTS=7;
     private final ArrayDeque<Point> points=new ArrayDeque<>();
     private long lastSeen=-1, pitchId=0;
@@ -129,6 +129,16 @@ public final class PitchForecastModel {
             }
             x.update(px,noise);y.update(py,noise);
             accepted++;rejected=0;
+        }
+        double arrival(double target) {
+            if(accepted<4 || rejected!=0 || last-first<45)return Double.NaN;
+            double d=target-y.state[0],v=y.state[1],a=y.state[2],disc=v*v+2*a*d;
+            if(d<=0||v<8||disc<=0)return Double.NaN;
+            double dt=2*d/(v+Math.sqrt(disc));
+            if(!Double.isFinite(dt)||dt<=0||dt>2.6||v+a*dt<8)return Double.NaN;
+            // Uncertainty is in screen units; convert to time at the crossing.
+            double sigma=100*Math.sqrt(y.positionVariance(dt,180))/(v+a*dt);
+            return sigma<=Math.max(12,dt*100*.24)?dt*100:Double.NaN;
         }
         /** Returns a crossing estimate only after the filter has enough accepted observations. */
         Lateral crossing(double target,double etaMs) {
@@ -399,16 +409,25 @@ public final class PitchForecastModel {
         if(!Double.isFinite(cx) || !Double.isFinite(probability))return null;
         return new Preview(now,now+Math.round(eta),cx,sigma,probability,points.size());
     }
+    /** Keep the established 210ms fit when enough recent measurements exist.
+     * The longer buffer is only a recovery fallback, not the usual fit window. */
+    private ArrayList<Point> fitPoints(long now){
+        ArrayList<Point> a=new ArrayList<>(points);
+        int first=0;
+        while(first<a.size() && now-a.get(first).t>210)first++;
+        if(a.size()-first>=3 && first>0)a.subList(0,first).clear();
+        return a;
+    }
     /** Conservative early fallback using only measured samples of the current release.
      * It is called only if the full fit has not produced a forecast. */
     public Forecast earlyFallback(long now,double left,double right,double target) {
         if(now!=lastSeen || points.size()<3 || observedCrossing!=null ||
            !Double.isFinite(left)||!Double.isFinite(right)||left>=right||!Double.isFinite(target))return null;
-        ArrayList<Point> p=new ArrayList<>(points);
+        ArrayList<Point> p=fitPoints(now);
         int n=p.size();
         Point first=p.get(0),last=p.get(n-1);
         double span=now-first.t,travel=last.y-first.y,remaining=target-last.y;
-        if(span<25||span>160||travel<10||last.score<.40||remaining<=0||remaining>travel*1.5)return null;
+        if(span<25||span>260||travel<10||last.score<.40||remaining<=0||remaining>travel*1.75)return null;
         double[] t=new double[n],ys=new double[n],w=new double[n];
         for(int i=0;i<n;i++){
             Point q=p.get(i);t[i]=(q.t-now)/100.0;ys[i]=q.y;
@@ -488,7 +507,7 @@ public final class PitchForecastModel {
         }
         if(observedCrossing!=null){return null;}
         if(points.size()<3)return null;
-        ArrayList<Point> a=new ArrayList<>(points);
+        ArrayList<Point> a=fitPoints(t);
         Point first=a.get(0), last=a.get(a.size()-1);
         double travel=last.y-first.y,span=last.t-first.t;
         if(span<25 || travel<8 || score<.23)return null;
@@ -534,12 +553,17 @@ public final class PitchForecastModel {
             boolean contradictory=p1.shape!=null && p1.shape.length>=p1.shape.width*1.65 &&
                 !p1.shape.agrees(p1.x-p0.x,p1.y-p0.y);
             eta=ApproachTiming.blend(eta,local,aligned&&!contradictory);
-            if(n>=4 && shape!=null){
+            if(n>=3 && shape!=null){
                 long[] st=new long[n]; double[] sy=new double[n]; BallStreak.Shape[] ss=new BallStreak.Shape[n];
                 for(int i=0;i<n;i++){Point p=a.get(i);st[i]=p.t;sy[i]=p.y;ss[i]=p.shape;}
                 eta=ApproachTiming.fuseSize(eta,ApproachTiming.sizeEta(st,sy,ss,targetY));
             }
         }
+        // Fuse a Kalman time candidate only if it agrees with the robust
+        // regression. Shared measurements are not independent evidence.
+        double kEta=motionFilter.arrival(targetY);
+        if(Double.isFinite(kEta) && Math.abs(kEta-eta)<=Math.min(30,eta*.25))
+            eta+=clamp((kEta-eta)*.20,-5,5);
         Lateral lateral=lateral(a,targetY,travel,t);
         if(lateral==null)return null;
         Lateral kalman=motionFilter.crossing(targetY,eta);

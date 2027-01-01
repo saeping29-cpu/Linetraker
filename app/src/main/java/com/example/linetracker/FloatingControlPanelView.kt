@@ -226,7 +226,9 @@ class FloatingControlPanelView(
         addView(resultButton)
         addView(resultActions)
         for ((label, action) in listOf("판정 영역 지정" to 0, "볼 결과 즉시 등록" to 1,
-                "스트라이크 결과 즉시 등록" to 2, "학습 데이터 내보내기" to 3)) {
+                "스트라이크 결과 즉시 등록" to 2, "학습 데이터 내보내기" to 3,
+                "타격 타이밍 영역 지정" to 4, "빠름 화면 등록" to 5,
+                "정확 화면 등록" to 6, "늦음 화면 등록" to 7, "타이밍 학습 초기화" to 8)) {
             resultActions.addView(Button(context).apply {
                 text = label
                 textSize = 11f

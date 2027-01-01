@@ -19,7 +19,7 @@ public final class ApproachTiming {
      * consistent, growing track with recent image support and bounded extrapolation. */
     public static double sizeEta(long[] t,double[] y,BallStreak.Shape[] shapes,double target) {
         int n=t.length;
-        if(n<4||y.length!=n||shapes.length!=n||target<=y[n-1])return Double.NaN;
+        if(n<3||y.length!=n||shapes.length!=n||target<=y[n-1])return Double.NaN;
         if(shapes[n-1]==null||!shapes[n-1].usableDiameter())return Double.NaN;
         // A short failed shape extraction must not discard all useful
         // preceding evidence. Keep the newest valid samples, never invent width.
@@ -28,10 +28,10 @@ public final class ApproachTiming {
         for(int i=n-1;i>=0&&k<index.length;i--){
             if(t[n-1]-t[i]>210)break;
             if(shapes[i]==null||!shapes[i].usableDiameter())continue;
-            if(k>0 && (t[index[k-1]]-t[i]<8 || t[index[k-1]]-t[i]>90))break;
+            if(k>0 && (t[index[k-1]]-t[i]<8 || t[index[k-1]]-t[i]>125))break;
             index[k++]=i;
         }
-        if(k<4||t[n-1]-t[index[k-1]]<45)return Double.NaN;
+        if(k<3||t[n-1]-t[index[k-1]]<45)return Double.NaN;
         double[] d=new double[k],h=new double[k],u=new double[k],inv=new double[k];
         for(int j=0;j<k;j++){
             int i=index[k-1-j];

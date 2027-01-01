@@ -74,11 +74,11 @@ class CaptureAndTrackService : Service() {
     @Volatile private var isTrackingActive = true
     @Volatile private var isAutoSwingEnabled = false
     private lateinit var results: AutoResultCollector
+    private lateinit var timingResults: TimingFeedbackCollector
     private lateinit var swing: SwingCoordinator
     private lateinit var picker: SwingTargetPicker
     private val timingPrefs by lazy { getSharedPreferences("swing_timing", MODE_PRIVATE) }
     private var targetY = 0.60f
-    private val responseCalibration = SwingTimingModel.ResponseCalibration()
     private val captureClock = FrameCaptureClock()
     private var rejectedFrame = false
     private var responseMs = 70L
@@ -112,6 +112,7 @@ class CaptureAndTrackService : Service() {
         visionThread = HandlerThread("BallVisionThread", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
         visionHandler = Handler(visionThread.looper)
         results = AutoResultCollector(this)
+        timingResults = TimingFeedbackCollector(this)
 
         trackerEngine = BallTrackerEngine(screenWidth, screenHeight, this, visionHandler)
         android.widget.Toast.makeText(this,
@@ -194,6 +195,7 @@ class CaptureAndTrackService : Service() {
                 isTrackingActive = active
             },
             onSwingYChanged = { ratio ->
+                swing.resetLearning()
                 targetY = ratio.coerceIn(0.50f, 0.62f)
                 timingPrefs.edit().putFloat("target_y", targetY).apply()
                 swing.configure(targetY, responseMs)
@@ -202,7 +204,7 @@ class CaptureAndTrackService : Service() {
                 hudView.postInvalidate()
             },
             onLatencyChanged = { ms ->
-                responseCalibration.reset()
+                swing.resetLearning()
                 responseMs = ms.coerceIn(0, 150)
                 timingPrefs.edit().putLong("response_ms", responseMs).apply()
                 swing.configure(targetY, responseMs)
@@ -222,14 +224,7 @@ class CaptureAndTrackService : Service() {
             },
             onChooseSwingTarget = { chooseSwingTarget() },
             onTimingFeedback = { value ->
-                if (swing.feedback(value)) {
-                    responseMs = responseCalibration.rate(responseMs, value)
-                    timingPrefs.edit().putLong("response_ms", responseMs).apply()
-                    swing.configure(targetY, responseMs)
-                    visionHandler.post { trackerEngine.latencyOffsetMs = responseMs }
-                    controlPanelView.updateLatency(responseMs)
-                    controlPanelView.updateTimingStatus("피드백 반영 · ${responseMs}ms")
-                } else {
+                if (!swing.feedback(value)) {
                     Toast.makeText(this, "최근 타격 후 한 번만 평가할 수 있습니다", Toast.LENGTH_SHORT).show()
                 }
             },
@@ -276,9 +271,8 @@ class CaptureAndTrackService : Service() {
                 if (capturedAt < 0 || now - capturedAt > PitchForecastModel.MAX_FRAME_AGE_MS) {
                     if (!rejectedFrame) {
                         rejectedFrame = true
-                        trackerEngine.reset()
                         if (isAutoSwingEnabled) {
-                            latestSwingFrame.set(SwingFrame(now, null, true, null))
+                            latestSwingFrame.set(SwingFrame(now, null, false, null))
                             if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
                         }
                     }
@@ -297,7 +291,6 @@ class CaptureAndTrackService : Service() {
                 val result = try {
                     val analysisStart = SystemClock.elapsedRealtimeNanos()
                     val detection = trackerEngine.processFrame(rgbaMat, capturedAt)
-                    results.frame(rgbaMat, capturedAt, detection)
                     analysisNs += SystemClock.elapsedRealtimeNanos() - analysisStart
                     blurNs += trackerEngine.lastBlurNs
                     modelNs += trackerEngine.lastModelNs
@@ -318,6 +311,13 @@ class CaptureAndTrackService : Service() {
                             }
                         }
                         if (swingPostPending.compareAndSet(false, true)) mainHandler.post(deliverSwing)
+                    }
+                    results.frame(rgbaMat, capturedAt, detection)
+                    // Submit timing work before optional template recognition and recording.
+                    val ticket=swing.feedbackTicket
+                    val timingLabel=timingResults.frame(rgbaMat,capturedAt,ticket)
+                    if(timingLabel!=0 && ticket!=null) mainHandler.post {
+                        if(!closing) swing.feedback(timingLabel-2,true,ticket)
                     }
                     if (recorder != null) {
                         val recordStart = SystemClock.elapsedRealtimeNanos()
@@ -518,6 +518,18 @@ class CaptureAndTrackService : Service() {
                 visionHandler.post { results.armCapture(action) }
                 message("지정 영역을 즉시 등록합니다. 실제 ${if(action==1) "볼" else "스트라이크"} 결과가 보일 때 누르세요")
             }
+            4 -> picker.showPrompt("타격 타이밍 표시의 왼쪽 위를 누르세요") { x0,y0 ->
+                picker.showPrompt("같은 타이밍 표시의 오른쪽 아래를 누르세요") { x1,y1 ->
+                    if(x1<=x0||y1<=y0) message("영역 순서를 확인하세요")
+                    else { visionHandler.post { timingResults.setRegion(x0,y0,x1,y1) }
+                        message("빠름/정확/늦음 화면을 각각 등록하세요") }
+                }
+            }
+            5,6,7 -> {
+                visionHandler.post { timingResults.arm(action-4) }
+                message("실제 타격 판정 글자가 보일 때 등록하세요")
+            }
+            8 -> { swing.resetLearning(); message("타격 타이밍 학습 초기화") }
             3 -> visionHandler.post {
                 val copy = results.snapshot()
                 if (copy == null) message("내보낼 투구 데이터가 없습니다")
@@ -591,6 +603,7 @@ class CaptureAndTrackService : Service() {
             } catch (e: Exception) { CrashDiagnostics.recoverable("close_results", e) }
             try { imageReader?.close() }
             catch (e: Exception) { CrashDiagnostics.recoverable("close_reader", e) }
+            try { if (::timingResults.isInitialized) timingResults.close() } catch (_:Exception) {}
             try { if (::trackerEngine.isInitialized) trackerEngine.close() }
             catch (e: Exception) { CrashDiagnostics.recoverable("close_tracker", e) }
             finally { visionThread.quitSafely() }

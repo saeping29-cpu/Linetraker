@@ -103,6 +103,12 @@ jobs:
           mkdir -p /tmp/scheduler-tests
           javac -d /tmp/scheduler-tests app/src/main/java/com/example/linetracker/SchedulerLead.java tools/SchedulerLeadTest.java
           java -cp /tmp/scheduler-tests com.example.linetracker.SchedulerLeadTest
+      - name: Test adaptive response and gap recovery
+        run: |
+          mkdir -p /tmp/adaptive-tests
+          J=app/src/main/java/com/example/linetracker
+          javac -d /tmp/adaptive-tests "$J"/{SwingTimingModel,BallTrackletSelector,GameStrikeZoneDetector,ReleaseBallTracker}.java tools/AdaptiveTimingTest.java
+          java -cp /tmp/adaptive-tests com.example.linetracker.AdaptiveTimingTest
       - run: gradle :app:assembleDebug --stacktrace
       - name: Verify packaged model assets
         run: |

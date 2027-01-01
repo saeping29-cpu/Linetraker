@@ -107,7 +107,11 @@ class BallTrackerEngine(private val screenWidth: Int, private val screenHeight: 
                     } else pitchForecast.missing(timestampMs)
                     return null
                 }
-                val line = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
+                val requestedLine = (screenHeight * swingTriggerYRatio - top) * 275.0 / rh
+                // The nominal screen line is a calibration reference, not a
+                // universal plate plane. If it falls outside the detected box,
+                // use the nearest interior line rather than disabling forecasts.
+                val line = if(zone!=null) requestedLine.coerceIn(zone.top+3.0,zone.bottom-3.0) else requestedLine
                 if (hit.releaseId > 0 && hit.releaseId != activeReleaseId) {
                     pitchForecast.reset()
                     activeReleaseId = hit.releaseId
